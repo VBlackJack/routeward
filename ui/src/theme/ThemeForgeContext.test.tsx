@@ -123,6 +123,11 @@ describe('ThemeForge palette validation', () => {
     expect(usesBuiltInPaletteName(JSON.stringify(shadowing))).toBe(true);
     expect(usesBuiltInPaletteName(JSON.stringify(customPalette()))).toBe(false);
     expect(usesBuiltInPaletteName('not json')).toBe(false);
+    const invalidShadowing = {
+      ...customPalette({ Accent: 'not-a-color' }),
+      name: builtIn[0].name
+    };
+    expect(usesBuiltInPaletteName(JSON.stringify(invalidShadowing))).toBe(false);
 
     let accepted = true;
     act(() => {

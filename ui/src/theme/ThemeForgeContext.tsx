@@ -110,22 +110,18 @@ function normalizeHex(hex: string): string {
 }
 
 /**
- * True when the JSON text names a palette shipped with the app. Such an import
- * is rejected so a custom palette can never shadow a built-in one.
+ * True when the JSON text is an otherwise valid palette that names a palette shipped with
+ * the app. Such an import is rejected so a custom palette can never shadow a built-in one.
+ * An invalid file is never reported here, so callers can show the invalid message first.
  */
 export function usesBuiltInPaletteName(jsonText: string): boolean {
   try {
     const raw: unknown = JSON.parse(jsonText);
-    if (typeof raw !== 'object' || raw === null) {
+    const palettes = THEMEFORGE_CATALOG_DATA.palettes as ThemeForgePalette[];
+    if (!isValidThemePalette(raw, Object.keys(palettes[0].colors))) {
       return false;
     }
-    const name = (raw as { name?: unknown }).name;
-    return (
-      typeof name === 'string' &&
-      (THEMEFORGE_CATALOG_DATA.palettes as ThemeForgePalette[]).some(
-        (p) => p.name === name
-      )
-    );
+    return palettes.some((p) => p.name === raw.name);
   } catch {
     return false;
   }

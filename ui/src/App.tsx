@@ -160,6 +160,8 @@ export const App: React.FC = () => {
   });
   const [showThemeModal, setShowThemeModal] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const showCommandPaletteRef = useRef(showCommandPalette);
+  showCommandPaletteRef.current = showCommandPalette;
   const [showLauncherModal, setShowLauncherModal] = useState(false);
   const [showWizardModal, setShowWizardModal] = useState(false);
   const [showGlossaryModal, setShowGlossaryModal] = useState(false);
@@ -322,7 +324,7 @@ export const App: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        if (isAnyModalOpen()) {
+        if (isAnyModalOpen() && !showCommandPaletteRef.current) {
           return;
         }
         setShowCommandPalette((prev) => !prev);

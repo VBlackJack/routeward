@@ -117,5 +117,7 @@ describe('ToastStack live region', () => {
     expect(screen.getAllByRole('alert')).toHaveLength(1);
     expect(screen.getByRole('alert')).toHaveTextContent('Failed');
     expect(screen.getAllByRole('status')).toHaveLength(1);
+    expect(screen.getByRole('status')).not.toContainElement(screen.getByRole('alert'));
+    expect(screen.getByRole('status')).toHaveTextContent('Saved');
   });
 });

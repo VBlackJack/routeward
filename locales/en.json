@@ -1678,8 +1678,8 @@
       "proxyUnreachable": {
         "title": "The proxy {{proxy}} cannot be reached",
         "body": "Apps that should use it are being stopped by the safety cutoff ({{count}} connections blocked).",
-      "body_one": "Apps that should use it are being stopped by the safety cutoff ({{count}} connection blocked).",
-      "body_other": "Apps that should use it are being stopped by the safety cutoff ({{count}} connections blocked).",
+        "body_one": "Apps that should use it are being stopped by the safety cutoff ({{count}} connection blocked).",
+        "body_other": "Apps that should use it are being stopped by the safety cutoff ({{count}} connections blocked).",
         "fix": "Test the proxy. If it fails, check its address and that it is running, or switch to a backup."
       },
       "proxyAuthRejected": {
@@ -1715,22 +1715,22 @@
       "quicOrDohBlockedInfo": {
         "title": "Fast web protocol and private name lookup are blocked on purpose",
         "body": "{{count}} attempts were stopped. Browsers fall back to the normal secure connection, so sites still load.",
-      "body_one": "{{count}} attempt was stopped. Browsers fall back to the normal secure connection, so sites still load.",
-      "body_other": "{{count}} attempts were stopped. Browsers fall back to the normal secure connection, so sites still load.",
+        "body_one": "{{count}} attempt was stopped. Browsers fall back to the normal secure connection, so sites still load.",
+        "body_other": "{{count}} attempts were stopped. Browsers fall back to the normal secure connection, so sites still load.",
         "fix": "Nothing to do, unless an app really needs them. In that case turn the option off in Settings."
       },
       "unattributedDropsHigh": {
         "title": "Many connections were stopped without knowing which app",
         "body": "{{count}} attempts were dropped by the safety cutoff before RouteWard could identify the app, so the Blocked list cannot show them.",
-      "body_one": "{{count}} attempt was dropped by the safety cutoff before RouteWard could identify the app, so the Blocked list cannot show it.",
-      "body_other": "{{count}} attempts were dropped by the safety cutoff before RouteWard could identify the app, so the Blocked list cannot show them.",
+        "body_one": "{{count}} attempt was dropped by the safety cutoff before RouteWard could identify the app, so the Blocked list cannot show it.",
+        "body_other": "{{count}} attempts were dropped by the safety cutoff before RouteWard could identify the app, so the Blocked list cannot show them.",
         "fix": "Check that the proxy works. These drops usually stop once it does."
       },
       "fakeIpGuardHits": {
         "title": "An app kept using an expired stand-in address",
         "body": "RouteWard stopped {{count}} connections to addresses it had handed out earlier.",
-      "body_one": "RouteWard stopped {{count}} connection to an address it had handed out earlier.",
-      "body_other": "RouteWard stopped {{count}} connections to addresses it had handed out earlier.",
+        "body_one": "RouteWard stopped {{count}} connection to an address it had handed out earlier.",
+        "body_other": "RouteWard stopped {{count}} connections to addresses it had handed out earlier.",
         "fix": "Use Unblock on the blocked item to clear the Windows DNS cache, then restart the app."
       },
       "protectionPausedOrStopped": {

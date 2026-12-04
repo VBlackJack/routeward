@@ -1678,8 +1678,8 @@
       "proxyUnreachable": {
         "title": "Le proxy {{proxy}} est injoignable",
         "body": "Les applications qui devraient l'utiliser sont arrêtées par le coupe-circuit ({{count}} connexions bloquées).",
-      "body_one": "Les applications qui devraient l'utiliser sont arrêtées par le coupe-circuit ({{count}} connexion bloquée).",
-      "body_other": "Les applications qui devraient l'utiliser sont arrêtées par le coupe-circuit ({{count}} connexions bloquées).",
+        "body_one": "Les applications qui devraient l'utiliser sont arrêtées par le coupe-circuit ({{count}} connexion bloquée).",
+        "body_other": "Les applications qui devraient l'utiliser sont arrêtées par le coupe-circuit ({{count}} connexions bloquées).",
         "fix": "Testez le proxy. S'il échoue, vérifiez son adresse et qu'il fonctionne, ou passez sur un proxy de secours."
       },
       "proxyAuthRejected": {
@@ -1715,22 +1715,22 @@
       "quicOrDohBlockedInfo": {
         "title": "Le protocole web rapide et la recherche de noms privée sont bloqués volontairement",
         "body": "{{count}} tentatives ont été arrêtées. Les navigateurs reviennent à la connexion sécurisée normale, les sites se chargent donc quand même.",
-      "body_one": "{{count}} tentative a été arrêtée. Les navigateurs reviennent à la connexion sécurisée normale, les sites se chargent donc quand même.",
-      "body_other": "{{count}} tentatives ont été arrêtées. Les navigateurs reviennent à la connexion sécurisée normale, les sites se chargent donc quand même.",
+        "body_one": "{{count}} tentative a été arrêtée. Les navigateurs reviennent à la connexion sécurisée normale, les sites se chargent donc quand même.",
+        "body_other": "{{count}} tentatives ont été arrêtées. Les navigateurs reviennent à la connexion sécurisée normale, les sites se chargent donc quand même.",
         "fix": "Rien à faire, sauf si une application en a vraiment besoin. Dans ce cas, désactivez l'option dans les Réglages."
       },
       "unattributedDropsHigh": {
         "title": "Beaucoup de connexions ont été arrêtées sans savoir quelle application",
         "body": "{{count}} tentatives ont été arrêtées par le coupe-circuit avant que RouteWard puisse identifier l'application : la liste Bloqué ne peut donc pas les montrer.",
-      "body_one": "{{count}} tentative a été arrêtée par le coupe-circuit avant que RouteWard puisse identifier l'application : la liste Bloqué ne peut donc pas la montrer.",
-      "body_other": "{{count}} tentatives ont été arrêtées par le coupe-circuit avant que RouteWard puisse identifier l'application : la liste Bloqué ne peut donc pas les montrer.",
+        "body_one": "{{count}} tentative a été arrêtée par le coupe-circuit avant que RouteWard puisse identifier l'application : la liste Bloqué ne peut donc pas la montrer.",
+        "body_other": "{{count}} tentatives ont été arrêtées par le coupe-circuit avant que RouteWard puisse identifier l'application : la liste Bloqué ne peut donc pas les montrer.",
         "fix": "Vérifiez que le proxy fonctionne. Ces arrêts cessent en général dès qu'il fonctionne."
       },
       "fakeIpGuardHits": {
         "title": "Une application a gardé une adresse de substitution expirée",
         "body": "RouteWard a arrêté {{count}} connexions vers des adresses qu'il avait distribuées auparavant.",
-      "body_one": "RouteWard a arrêté {{count}} connexion vers une adresse qu'il avait distribuée auparavant.",
-      "body_other": "RouteWard a arrêté {{count}} connexions vers des adresses qu'il avait distribuées auparavant.",
+        "body_one": "RouteWard a arrêté {{count}} connexion vers une adresse qu'il avait distribuée auparavant.",
+        "body_other": "RouteWard a arrêté {{count}} connexions vers des adresses qu'il avait distribuées auparavant.",
         "fix": "Utilisez Débloquer sur l'élément bloqué pour vider le cache DNS de Windows, puis redémarrez l'application."
       },
       "protectionPausedOrStopped": {

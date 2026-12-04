@@ -19,6 +19,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from './i18n';
 import { App } from './App';
+import { ModalContainer } from './components/ModalContainer';
 import { UI_CONFIG } from './config/constants';
 import { ThemeForgeProvider } from './theme/ThemeForgeContext';
 import { routewardClient } from './services/ipc';
@@ -60,18 +61,30 @@ describe('App keyboard shortcuts and tab semantics', () => {
     );
   }
 
-  it('ignores Ctrl+K while a modal is open', () => {
+  it('toggles the command palette with Ctrl+K', () => {
     renderApp();
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     expect(screen.getAllByRole('dialog')).toHaveLength(1);
 
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
-    expect(screen.getAllByRole('dialog')).toHaveLength(1);
-
-    fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('ignores Ctrl+K while another modal is open', () => {
+    renderApp();
+    render(
+      <ModalContainer onClose={() => {}} labelledBy="other-modal-title">
+        <h2 id="other-modal-title">Other modal</h2>
+      </ModalContainer>
+    );
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    expect(screen.getByRole('dialog')).toHaveAccessibleName('Other modal');
   });
 
   it('links each main tab to the tab panel and labels the panel by the active tab', () => {

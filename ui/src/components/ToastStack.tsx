@@ -109,17 +109,26 @@ export const ToastStack: React.FC<ToastStackProps> = ({ toasts, onDismiss }) => 
     onDismissRef.current(id);
   }, []);
 
-  // The live region is always mounted so assistive technology registers it
+  const polite = toasts.filter((toast) => toast.severity !== 'error');
+  const alerts = toasts.filter((toast) => toast.severity === 'error');
+
+  // The polite live region is always mounted so assistive technology registers it
   // before the first message is inserted (a region added with its content is often skipped).
+  // Error toasts carry role="alert" and live outside it, so they are announced only once.
   return (
-    <div
-      role="status"
-      aria-live="polite"
-      className="fixed bottom-12 right-6 z-50 flex flex-col gap-2"
-    >
-      {toasts.map((toast) => (
-        <ToastItem key={toast.id} toast={toast} onDismiss={stableDismiss} />
-      ))}
+    <div className="fixed bottom-12 right-6 z-50 flex flex-col">
+      <div role="status" aria-live="polite" className="flex flex-col gap-2">
+        {polite.map((toast) => (
+          <ToastItem key={toast.id} toast={toast} onDismiss={stableDismiss} />
+        ))}
+      </div>
+      {alerts.length > 0 && (
+        <div className="mt-2 flex flex-col gap-2">
+          {alerts.map((toast) => (
+            <ToastItem key={toast.id} toast={toast} onDismiss={stableDismiss} />
+          ))}
+        </div>
+      )}
     </div>
   );
 };
