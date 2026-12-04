@@ -17,7 +17,7 @@
 //! Address-family adapters for the WinDivert reflection worker.
 //!
 //! The IPv4 and IPv6 packet metadata types expose the same operations through different builder
-//! and reflection functions of `nat.rs`. These traits give the worker one call per operation, so a
+//! and reflection functions of `interceptor/nat/`. These traits give the worker one call per operation, so a
 //! helper written once serves both families while each family keeps its own entry points.
 //! Kept OS-independent under `#[cfg(any(windows, test))]` so both Linux and Windows CI exercise it.
 
