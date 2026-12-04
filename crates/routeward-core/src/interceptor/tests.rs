@@ -1896,8 +1896,25 @@ async fn final_anti_fake_ip_egress_guard_blocks_tcp_and_udp_on_both_backends() {
     .expect_err("Nftables send_raw_ipv4_udp_packet must reject Fake-IP destination");
     assert_eq!(nft_raw_err.kind(), std::io::ErrorKind::PermissionDenied);
 
-    let nft_ruleset =
-        NftablesInterceptor::build_nft_table_ruleset("routeward", "output", 21079, 10810, &[]);
+    let nft_ruleset = NftablesInterceptor::build_nft_table_ruleset_with_fake_ip(
+        "routeward",
+        "output",
+        21079,
+        21080,
+        10810,
+        10853,
+        10854,
+        53,
+        853,
+        443,
+        5353,
+        5355,
+        137,
+        true,
+        true,
+        &[],
+        "198.18.0.0/15".parse().unwrap(),
+    );
     assert!(nft_ruleset.contains("meta mark 21079 ip daddr 198.18.0.0/15 drop"));
     assert!(nft_ruleset.contains("meta mark != 21080 ip daddr 198.18.0.0/15 drop"));
 

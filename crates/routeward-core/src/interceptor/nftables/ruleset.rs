@@ -16,33 +16,14 @@
 
 use super::*;
 
-/// Default transparent TCP relay port used by the legacy IPv6 wrapper builder.
-const LEGACY_RELAY_PORT: u16 = 10810;
-/// Default DNS listen port used by the legacy wrapper builders (tests and compatibility only).
-const LEGACY_DNS_LISTEN_PORT: u16 = 10853;
-/// Default local-name inspection (TPROXY) port used by the legacy wrapper builders.
-const LEGACY_LOCAL_NAME_INSPECT_PORT: u16 = 10854;
-/// Default standard DNS port used by the legacy wrapper builders.
-const LEGACY_DNS_STANDARD_PORT: u16 = 53;
-/// Default DoT port used by the legacy wrapper builders.
-const LEGACY_DOT_PORT: u16 = 853;
-/// Default QUIC port used by the legacy wrapper builders.
-const LEGACY_QUIC_PORT: u16 = 443;
-/// Default mDNS port used by the legacy wrapper builders.
-const LEGACY_MDNS_PORT: u16 = 5353;
-/// Default LLMNR port used by the legacy wrapper builders.
-const LEGACY_LLMNR_PORT: u16 = 5355;
-/// Default NetBIOS name service port used by the legacy wrapper builders.
-const LEGACY_NETBIOS_NS_PORT: u16 = 137;
+/// Fallback Fake-IP network (RFC 2544 benchmarking range) used when none is configured.
+pub(super) const DEFAULT_FAKE_IP_CIDR: &str = "198.18.0.0/15";
 
-/// Fallback Fake-IP network (RFC 2544 benchmarking range) used by the legacy builders.
-pub(super) const LEGACY_FAKE_IP_CIDR: &str = "198.18.0.0/15";
-
-/// Parses [`LEGACY_FAKE_IP_CIDR`] into an [`Ipv4Net`].
+/// Parses [`DEFAULT_FAKE_IP_CIDR`] into an [`Ipv4Net`].
 pub(super) fn default_fake_ip_net() -> Ipv4Net {
-    LEGACY_FAKE_IP_CIDR
+    DEFAULT_FAKE_IP_CIDR
         .parse()
-        .expect("LEGACY_FAKE_IP_CIDR is a valid IPv4 CIDR")
+        .expect("DEFAULT_FAKE_IP_CIDR is a valid IPv4 CIDR")
 }
 
 /// Declares the two user id sets of the exempt DNS server processes inside a table.
@@ -99,60 +80,6 @@ pub(super) fn build_dns_server_uid_elements(
 }
 
 impl NftablesInterceptor {
-    /// Generates the dedicated IPv4 `nftables` ruleset for `nft -f -`.
-    pub fn build_nft_table_ruleset(
-        table_name: &str,
-        chain_name: &str,
-        fwmark: u32,
-        relay_port: u16,
-        upstream_endpoints: &[(Ipv4Addr, u16)],
-    ) -> String {
-        Self::build_nft_table_ruleset_with_dns(
-            table_name,
-            chain_name,
-            fwmark,
-            relay_port,
-            LEGACY_DNS_LISTEN_PORT,
-            LEGACY_DNS_STANDARD_PORT,
-            LEGACY_DOT_PORT,
-            true,
-            upstream_endpoints,
-        )
-    }
-
-    /// Generates the dedicated IPv4 `nftables` ruleset including DNS port 53 redirection
-    /// to `dns_listen_port` and optional encrypted DNS bypass (port 853) blocking.
-    #[allow(clippy::too_many_arguments)]
-    pub fn build_nft_table_ruleset_with_dns(
-        table_name: &str,
-        chain_name: &str,
-        fwmark: u32,
-        relay_port: u16,
-        dns_listen_port: u16,
-        dns_standard_port: u16,
-        dot_port: u16,
-        block_encrypted_dns: bool,
-        upstream_endpoints: &[(Ipv4Addr, u16)],
-    ) -> String {
-        Self::build_nft_table_ruleset_full(
-            table_name,
-            chain_name,
-            fwmark,
-            relay_port,
-            dns_listen_port,
-            LEGACY_LOCAL_NAME_INSPECT_PORT,
-            dns_standard_port,
-            dot_port,
-            LEGACY_QUIC_PORT,
-            LEGACY_MDNS_PORT,
-            LEGACY_LLMNR_PORT,
-            LEGACY_NETBIOS_NS_PORT,
-            block_encrypted_dns,
-            true,
-            upstream_endpoints,
-        )
-    }
-
     /// Generates the dedicated IPv4 `nftables` ruleset including:
     /// - DNS port 53 (UDP and TCP) redirection to `dns_listen_port`
     /// - Outbound UDP marking (`tproxy_fwmark`) in `route_output` and `TPROXY` interception in `prerouting`
@@ -160,87 +87,8 @@ impl NftablesInterceptor {
     ///   and LLMNR (`5355`) without source port rewriting
     /// - optional DoT/DoQ (`UDP 853`) and QUIC (`UDP 443`) `reject` (ICMPv4 Port Unreachable)
     /// - NetBIOS-NS (`UDP 137`) drop toward non-local/public IPv4 addresses
-    #[allow(clippy::too_many_arguments)]
-    pub fn build_nft_table_ruleset_full(
-        table_name: &str,
-        chain_name: &str,
-        fwmark: u32,
-        relay_port: u16,
-        dns_listen_port: u16,
-        local_name_inspect_port: u16,
-        dns_standard_port: u16,
-        dot_port: u16,
-        quic_port: u16,
-        mdns_port: u16,
-        llmnr_port: u16,
-        netbios_ns_port: u16,
-        block_encrypted_dns: bool,
-        block_quic_udp_443: bool,
-        upstream_endpoints: &[(Ipv4Addr, u16)],
-    ) -> String {
-        Self::build_nft_table_ruleset_with_tproxy(
-            table_name,
-            chain_name,
-            fwmark,
-            DEFAULT_TPROXY_FWMARK,
-            relay_port,
-            dns_listen_port,
-            local_name_inspect_port,
-            dns_standard_port,
-            dot_port,
-            quic_port,
-            mdns_port,
-            llmnr_port,
-            netbios_ns_port,
-            block_encrypted_dns,
-            block_quic_udp_443,
-            upstream_endpoints,
-        )
-    }
-
-    /// Generates the dedicated IPv4 `nftables` ruleset with explicit `tproxy_fwmark`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn build_nft_table_ruleset_with_tproxy(
-        table_name: &str,
-        chain_name: &str,
-        fwmark: u32,
-        tproxy_fwmark: u32,
-        relay_port: u16,
-        dns_listen_port: u16,
-        local_name_inspect_port: u16,
-        dns_standard_port: u16,
-        dot_port: u16,
-        quic_port: u16,
-        mdns_port: u16,
-        llmnr_port: u16,
-        netbios_ns_port: u16,
-        block_encrypted_dns: bool,
-        block_quic_udp_443: bool,
-        upstream_endpoints: &[(Ipv4Addr, u16)],
-    ) -> String {
-        Self::build_nft_table_ruleset_with_fake_ip(
-            table_name,
-            chain_name,
-            fwmark,
-            tproxy_fwmark,
-            relay_port,
-            dns_listen_port,
-            local_name_inspect_port,
-            dns_standard_port,
-            dot_port,
-            quic_port,
-            mdns_port,
-            llmnr_port,
-            netbios_ns_port,
-            block_encrypted_dns,
-            block_quic_udp_443,
-            upstream_endpoints,
-            default_fake_ip_net(),
-        )
-    }
-
-    /// Generates the dedicated IPv4 `nftables` ruleset with explicit `tproxy_fwmark` and the
-    /// configured Fake-IP network used by the kernel egress drop rules.
+    ///
+    /// Uses the configured Fake-IP network for the kernel egress drop rules.
     #[allow(clippy::too_many_arguments)]
     pub fn build_nft_table_ruleset_with_fake_ip(
         table_name: &str,
@@ -483,225 +331,10 @@ impl NftablesInterceptor {
         script
     }
 
-    /// Generates the dedicated IPv6 `nftables` ruleset (`table ip6 <table_name>`) using
-    /// default transparent TCP/UDP relay ports.
-    pub fn build_nft_ip6_table_ruleset(
-        table_name: &str,
-        chain_name: &str,
-        fwmark: u32,
-        dns_standard_port: u16,
-        dot_port: u16,
-        _kill_switch_enabled: bool,
-        block_encrypted_dns: bool,
-    ) -> Option<String> {
-        Some(Self::build_nft_ip6_table_ruleset_with_tproxy(
-            table_name,
-            chain_name,
-            fwmark,
-            DEFAULT_TPROXY_FWMARK,
-            LEGACY_RELAY_PORT,
-            LEGACY_DNS_LISTEN_PORT,
-            LEGACY_LOCAL_NAME_INSPECT_PORT,
-            dns_standard_port,
-            dot_port,
-            LEGACY_QUIC_PORT,
-            LEGACY_MDNS_PORT,
-            LEGACY_LLMNR_PORT,
-            block_encrypted_dns,
-            true,
-            &[],
-        ))
-    }
-
     /// Builds a single atomic `nft -f -` transaction script that replaces both `table ip <table_name>`
     /// and `table ip6 <table_name>` in one kernel commit without any permissive window.
-    #[allow(clippy::too_many_arguments)]
-    pub fn build_atomic_replace_ruleset(
-        table_name: &str,
-        chain_name: &str,
-        fwmark: u32,
-        relay_port: u16,
-        dns_listen_port: u16,
-        dns_standard_port: u16,
-        dot_port: u16,
-        kill_switch_enabled: bool,
-        block_encrypted_dns: bool,
-        upstream_endpoints: &[(Ipv4Addr, u16)],
-    ) -> String {
-        Self::build_atomic_replace_ruleset_full(
-            table_name,
-            chain_name,
-            fwmark,
-            relay_port,
-            dns_listen_port,
-            LEGACY_LOCAL_NAME_INSPECT_PORT,
-            dns_standard_port,
-            dot_port,
-            LEGACY_QUIC_PORT,
-            LEGACY_MDNS_PORT,
-            LEGACY_LLMNR_PORT,
-            LEGACY_NETBIOS_NS_PORT,
-            kill_switch_enabled,
-            block_encrypted_dns,
-            true,
-            upstream_endpoints,
-        )
-    }
-
-    /// Builds a single atomic `nft -f -` transaction script with all UDP/QUIC/local-name parameters.
-    #[allow(clippy::too_many_arguments)]
-    pub fn build_atomic_replace_ruleset_full(
-        table_name: &str,
-        chain_name: &str,
-        fwmark: u32,
-        relay_port: u16,
-        dns_listen_port: u16,
-        local_name_inspect_port: u16,
-        dns_standard_port: u16,
-        dot_port: u16,
-        quic_port: u16,
-        mdns_port: u16,
-        llmnr_port: u16,
-        netbios_ns_port: u16,
-        kill_switch_enabled: bool,
-        block_encrypted_dns: bool,
-        block_quic_udp_443: bool,
-        upstream_endpoints: &[(Ipv4Addr, u16)],
-    ) -> String {
-        Self::build_atomic_replace_ruleset_with_tproxy(
-            table_name,
-            chain_name,
-            fwmark,
-            DEFAULT_TPROXY_FWMARK,
-            relay_port,
-            dns_listen_port,
-            local_name_inspect_port,
-            dns_standard_port,
-            dot_port,
-            quic_port,
-            mdns_port,
-            llmnr_port,
-            netbios_ns_port,
-            kill_switch_enabled,
-            block_encrypted_dns,
-            block_quic_udp_443,
-            upstream_endpoints,
-        )
-    }
-
-    /// Builds a single atomic `nft -f -` transaction script with explicit `tproxy_fwmark`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn build_atomic_replace_ruleset_with_tproxy(
-        table_name: &str,
-        chain_name: &str,
-        fwmark: u32,
-        tproxy_fwmark: u32,
-        relay_port: u16,
-        dns_listen_port: u16,
-        local_name_inspect_port: u16,
-        dns_standard_port: u16,
-        dot_port: u16,
-        quic_port: u16,
-        mdns_port: u16,
-        llmnr_port: u16,
-        netbios_ns_port: u16,
-        kill_switch_enabled: bool,
-        block_encrypted_dns: bool,
-        block_quic_udp_443: bool,
-        upstream_endpoints: &[(Ipv4Addr, u16)],
-    ) -> String {
-        Self::build_atomic_replace_ruleset_with_fake_ip(
-            table_name,
-            chain_name,
-            fwmark,
-            tproxy_fwmark,
-            relay_port,
-            dns_listen_port,
-            local_name_inspect_port,
-            dns_standard_port,
-            dot_port,
-            quic_port,
-            mdns_port,
-            llmnr_port,
-            netbios_ns_port,
-            kill_switch_enabled,
-            block_encrypted_dns,
-            block_quic_udp_443,
-            upstream_endpoints,
-            default_fake_ip_net(),
-        )
-    }
-
-    /// Builds a single atomic `nft -f -` transaction script with explicit `tproxy_fwmark` and the
-    /// configured Fake-IP network.
-    #[allow(clippy::too_many_arguments)]
-    pub fn build_atomic_replace_ruleset_with_fake_ip(
-        table_name: &str,
-        chain_name: &str,
-        fwmark: u32,
-        tproxy_fwmark: u32,
-        relay_port: u16,
-        dns_listen_port: u16,
-        local_name_inspect_port: u16,
-        dns_standard_port: u16,
-        dot_port: u16,
-        quic_port: u16,
-        mdns_port: u16,
-        llmnr_port: u16,
-        netbios_ns_port: u16,
-        kill_switch_enabled: bool,
-        block_encrypted_dns: bool,
-        block_quic_udp_443: bool,
-        upstream_endpoints: &[(Ipv4Addr, u16)],
-        fake_ip_net: Ipv4Net,
-    ) -> String {
-        let _ = kill_switch_enabled;
-        let mut batch = String::with_capacity(2048);
-        batch.push_str(&format!("table ip {table_name}\n"));
-        batch.push_str(&format!("delete table ip {table_name}\n"));
-        batch.push_str(&Self::build_nft_table_ruleset_with_fake_ip(
-            table_name,
-            chain_name,
-            fwmark,
-            tproxy_fwmark,
-            relay_port,
-            dns_listen_port,
-            local_name_inspect_port,
-            dns_standard_port,
-            dot_port,
-            quic_port,
-            mdns_port,
-            llmnr_port,
-            netbios_ns_port,
-            block_encrypted_dns,
-            block_quic_udp_443,
-            upstream_endpoints,
-            fake_ip_net,
-        ));
-        let ip6_script = Self::build_nft_ip6_table_ruleset_with_tproxy(
-            table_name,
-            chain_name,
-            fwmark,
-            tproxy_fwmark,
-            relay_port,
-            dns_listen_port,
-            local_name_inspect_port,
-            dns_standard_port,
-            dot_port,
-            quic_port,
-            mdns_port,
-            llmnr_port,
-            block_encrypted_dns,
-            block_quic_udp_443,
-            &[],
-        );
-        batch.push_str(&format!("table ip6 {table_name}\n"));
-        batch.push_str(&format!("delete table ip6 {table_name}\n"));
-        batch.push_str(&ip6_script);
-        batch
-    }
-
-    /// Builds an atomic `nft -f -` batch transaction carrying both IPv4 and IPv6 upstream endpoints.
+    ///
+    /// Carries both IPv4 and IPv6 upstream endpoints.
     #[allow(clippy::too_many_arguments)]
     pub fn build_atomic_replace_ruleset_dual_stack(
         table_name: &str,
