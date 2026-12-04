@@ -33,7 +33,7 @@ use crate::interceptor::nat::{
 };
 use crate::interceptor::policy::UNKNOWN_PROCESS_KILL_SWITCH_RULE_NAME;
 use crate::telemetry::BlockReason;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 // ---------------------------------------------------------------------------------------------
@@ -106,6 +106,25 @@ struct SentPacket {
 
 thread_local! {
     static SENT: RefCell<Vec<SentPacket>> = const { RefCell::new(Vec::new()) };
+    /// When set, the fake `WinDivertSend` records nothing and reports a failure.
+    static SEND_FAILS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Makes every fake send fail until dropped, so a failing test cannot leak the mode to the next
+/// test that runs on the same thread.
+struct SendFailsGuard;
+
+impl SendFailsGuard {
+    fn new() -> Self {
+        SEND_FAILS.with(|fails| fails.set(true));
+        Self
+    }
+}
+
+impl Drop for SendFailsGuard {
+    fn drop(&mut self) {
+        SEND_FAILS.with(|fails| fails.set(false));
+    }
 }
 
 fn take_sent() -> Vec<SentPacket> {
@@ -138,6 +157,9 @@ unsafe extern "system" fn fake_send(
     send_len: *mut u32,
     addr: *const WinDivertAddress,
 ) -> i32 {
+    if SEND_FAILS.with(Cell::get) {
+        return 0;
+    }
     let bytes = std::slice::from_raw_parts(packet as *const u8, packet_len as usize).to_vec();
     let addr = *addr;
     SENT.with(|sent| {
@@ -449,8 +471,33 @@ impl Fixture {
     }
 }
 
+/// Number of ports each `unowned_ports` scan range holds.
+const UNOWNED_PORT_SCAN_LEN: u16 = 10;
+
+/// Picks `N` ports of `start..start + UNOWNED_PORT_SCAN_LEN` that the OS socket table does not
+/// attribute to any process (`find` returns `None`), so a test that needs an unresolved owner does
+/// not depend on a fixed port being free on the machine running it.
+fn unowned_ports<const N: usize>(start: u16, find: fn(u16) -> Option<u32>) -> [u16; N] {
+    let mut ports = [0u16; N];
+    let mut found = 0;
+    for port in start..start + UNOWNED_PORT_SCAN_LEN {
+        if found == N {
+            break;
+        }
+        if find(port).is_none() {
+            ports[found] = port;
+            found += 1;
+        }
+    }
+    assert_eq!(found, N, "not enough unowned ports in the scan range");
+    ports
+}
+
 /// Capacity of the pending UDP queues of the fixture.
 const UDP_QUEUE_CAPACITY: usize = 16;
+
+/// Question count of the DNS queries the tests build.
+const DNS_QUESTION_COUNT: u16 = 1;
 
 /// A captured outbound packet whose impostor bit is set, as WinDivert delivers reflected traffic.
 fn outbound_addr() -> WinDivertAddress {
@@ -1221,7 +1268,8 @@ fn u2_blocked_udp_gets_a_port_unreachable_and_no_forwarded_datagram() {
         };
         assert_eq!((reply_src, reply_dst), (family.public, family.client));
 
-        // The limiter allows one rejection per flow and window.
+        // The limiter allows one rejection per flow and window. This second call relies on the
+        // 1 s ICMP window: it follows the first one immediately, well inside the window.
         fx.dispatch_udp(&original, fx.blocked());
         assert!(
             take_sent().is_empty(),
@@ -1336,7 +1384,7 @@ fn dns_query(name: &str) -> Vec<u8> {
     let mut query = vec![0u8; DNS_HEADER_LEN];
     query[0..2].copy_from_slice(&DNS_QUERY_ID.to_be_bytes());
     query[2..4].copy_from_slice(&DNS_QUERY_FLAGS_RD.to_be_bytes());
-    query[4..6].copy_from_slice(&1u16.to_be_bytes());
+    query[4..6].copy_from_slice(&DNS_QUESTION_COUNT.to_be_bytes());
     for label in name.split('.') {
         query.push(label.len() as u8);
         query.extend_from_slice(label.as_bytes());
@@ -1657,6 +1705,59 @@ fn n5_udp_53_fast_path_forges_the_reply_and_multicast_53_differs_by_family() {
     assert!(!sent.outbound);
 }
 
+/// Log text of a failed injection of an inbound packet.
+const SEND_FAILED_LOG: &str = "WinDivertSend failed";
+
+fn send_failure_warn_logged(fx: &Fixture) -> bool {
+    fx.logs()
+        .iter()
+        .any(|(level, msg)| *level == LogLevel::Warn && msg.contains(SEND_FAILED_LOG))
+}
+
+#[test]
+fn d10_failed_dns_fast_path_injection_warns_for_ipv6_only() {
+    const SRC_PORT: u16 = 40332;
+    let _fails = SendFailsGuard::new();
+    for family in families() {
+        let fx = Fixture::new(|_| {});
+        let mut pkt = udp_packet(
+            family.client,
+            SRC_PORT,
+            family.public,
+            DNS_PORT,
+            &dns_query(FAST_NAME),
+        );
+        fx.run(&mut pkt);
+        assert!(take_sent().is_empty());
+        assert_eq!(
+            send_failure_warn_logged(&fx),
+            family.client.is_ipv6(),
+            "ipv6={}",
+            family.client.is_ipv6()
+        );
+    }
+}
+
+#[test]
+fn d10_failed_icmp_reject_injection_warns_in_both_families() {
+    const SRC_PORT: u16 = 40206;
+    let _fails = SendFailsGuard::new();
+    for family in families() {
+        let fx = Fixture::new(|_| {});
+        let original = udp_packet(
+            family.client,
+            SRC_PORT,
+            family.public,
+            VOIP_PORT,
+            UDP_PAYLOAD,
+        );
+        let resolved = fx.blocked();
+        fx.dispatch_udp(&original, resolved);
+        assert!(take_sent().is_empty());
+        assert!(send_failure_warn_logged(&fx));
+    }
+}
+
 #[test]
 fn n6_datagrams_from_a_self_port_are_released_unmodified() {
     const SRC_PORT: u16 = 40340;
@@ -1682,11 +1783,13 @@ fn n6_datagrams_from_a_self_port_are_released_unmodified() {
 
 #[test]
 fn n7_unresolved_general_udp_is_queued_not_sent() {
-    const SRC_PORT: u16 = 40350;
+    const SCAN_START: u16 = 40350;
+    let [src_port, link_local_src_port] =
+        unowned_ports(SCAN_START, ProcessResolver::find_pid_for_udp_port);
     let fx = Fixture::new(|_| {});
     let mut pkt = udp_packet(
         IpAddr::V4(CLIENT_V4),
-        SRC_PORT,
+        src_port,
         IpAddr::V4(PUBLIC_V4),
         VOIP_PORT,
         UDP_PAYLOAD,
@@ -1698,7 +1801,7 @@ fn n7_unresolved_general_udp_is_queued_not_sent() {
 
     let mut pkt = udp_packet(
         IpAddr::V6(CLIENT_V6),
-        SRC_PORT,
+        src_port,
         IpAddr::V6(PUBLIC_V6),
         VOIP_PORT,
         UDP_PAYLOAD,
@@ -1711,7 +1814,7 @@ fn n7_unresolved_general_udp_is_queued_not_sent() {
     // IPv6 link-local destinations are not routable UDP (D6): released unmodified, never queued.
     let original = udp_packet(
         IpAddr::V6(CLIENT_V6),
-        SRC_PORT + 1,
+        link_local_src_port,
         IpAddr::V6(LINK_LOCAL_V6_PEER),
         VOIP_PORT,
         UDP_PAYLOAD,
@@ -1818,11 +1921,12 @@ fn n9_packets_of_a_known_flow_follow_the_session_action() {
 
 #[test]
 fn n10_unresolved_syns_are_queued_except_dns_which_is_dispatched() {
-    const SRC_PORT_QUEUED: u16 = 40380;
-    const SRC_PORT_DNS: u16 = 40381;
+    const SCAN_START: u16 = 40380;
+    let [src_port_queued, src_port_dns] =
+        unowned_ports(SCAN_START, ProcessResolver::find_pid_for_tcp_port);
     for family in families() {
         let fx = Fixture::new(|_| {});
-        let mut pkt = syn_packet(family.client, SRC_PORT_QUEUED, family.public, HTTPS_PORT);
+        let mut pkt = syn_packet(family.client, src_port_queued, family.public, HTTPS_PORT);
         fx.run(&mut pkt);
         assert!(take_sent().is_empty());
         let (v4_len, v6_len) = (fx.syn_queue.len(), fx.syn_v6_queue.len());
@@ -1836,19 +1940,19 @@ fn n10_unresolved_syns_are_queued_except_dns_which_is_dispatched() {
         );
 
         // Unresolved TCP/53: dispatched at once to the local resolver.
-        let mut pkt = syn_packet(family.client, SRC_PORT_DNS, family.public, DNS_PORT);
+        let mut pkt = syn_packet(family.client, src_port_dns, family.public, DNS_PORT);
         fx.run(&mut pkt);
         assert_reflected(
             &only(take_sent()),
             family.client,
-            SRC_PORT_DNS,
+            src_port_dns,
             family.public,
             fx.relay_port(),
         );
         assert_eq!(
             fx.session(&flow_key(
                 family.client,
-                SRC_PORT_DNS,
+                src_port_dns,
                 family.public,
                 DNS_PORT
             ))

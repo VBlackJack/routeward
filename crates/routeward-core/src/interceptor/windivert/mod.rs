@@ -33,21 +33,15 @@ use crate::dns::codec::{enforce_udp_truncation, parse_dns_query};
 use crate::dns::LocalNameQueryDecision;
 #[cfg(windows)]
 use crate::interceptor::nat::{
-    build_forged_ipv4_icmp_port_unreachable, build_forged_ipv4_tcp_rst,
-    build_forged_ipv4_udp_reply, build_forged_ipv6_icmpv6_port_unreachable,
-    build_forged_ipv6_tcp_rst, build_forged_ipv6_udp_reply, is_non_first_ip_fragment,
+    build_forged_ipv4_tcp_rst, build_forged_ipv6_tcp_rst, is_non_first_ip_fragment,
     is_private_or_local_ipv4, parse_ipv4_tcp_meta, parse_ipv4_udp_meta, parse_ipv6_tcp_meta,
-    parse_ipv6_transport_meta, parse_udp_fragment_meta, reflect_outbound_ipv6_to_local_relay,
-    reflect_outbound_to_local_relay, reflect_relay_reply_ipv6_to_client,
-    reflect_relay_reply_to_client, Ipv4TcpPacketMeta, Ipv4UdpPacketMeta, Ipv6TransportPacketMeta,
-    NatSessionEntry, PendingSynOutcome, PendingSynQueue, PendingUdpOutcome, PendingUdpQueue,
-    PidResolutionSource, SocketKey, UdpFragmentKind, UdpFragmentMeta, UdpFragmentVerdict,
-    IPPROTO_TCP, IPPROTO_UDP,
+    parse_ipv6_transport_meta, parse_udp_fragment_meta, Ipv4TcpPacketMeta, Ipv4UdpPacketMeta,
+    Ipv6TransportPacketMeta, NatSessionEntry, PendingSynOutcome, PendingSynQueue,
+    PendingUdpOutcome, PendingUdpQueue, PidResolutionSource, SocketKey, UdpFragmentKind,
+    UdpFragmentMeta, UdpFragmentVerdict, IPPROTO_TCP, IPPROTO_UDP,
 };
 #[cfg(windows)]
 use crate::process::ProcessResolver;
-#[cfg(windows)]
-use crate::proxy::udp::Socks5UdpTarget;
 #[cfg(windows)]
 use crate::rules::ConnectionRequest;
 #[cfg(windows)]
@@ -105,6 +99,8 @@ pub(super) const BIT_IPV6: u64 = 1 << 20;
 
 #[cfg(any(windows, test))]
 mod decision;
+#[cfg(any(windows, test))]
+mod family;
 mod ffi;
 mod filters;
 #[cfg(any(windows, test))]
@@ -113,6 +109,8 @@ mod fragments;
 mod icmp_limit;
 #[cfg(test)]
 mod tests;
+#[cfg(any(windows, test))]
+mod verdict;
 #[cfg(windows)]
 mod worker;
 
