@@ -290,6 +290,7 @@ impl RouteWardController {
             interceptor_backend,
             running: Arc::new(AtomicBool::new(false)),
             engine_lifecycle: Arc::new(parking_lot::Mutex::new(())),
+            profile_save_lock: Arc::new(parking_lot::Mutex::new(())),
             engine_runtime: Arc::new(parking_lot::Mutex::new(None)),
             protection: Arc::new(super::protection::ProtectionRuntime::new(None)),
             proxy_health: Arc::new(RwLock::new(std::collections::HashMap::new())),
@@ -2549,29 +2550,55 @@ impl RouteWardController {
 
     /// Atomically saves the active profile to `path`.
     pub fn save_profile_to_path(&self, path: impl AsRef<std::path::Path>) -> RouteWardResult<()> {
-        let target = path.as_ref();
+        let guard = self.profile_save_lock.lock();
+        let snapshot = self.profile.read().clone();
+        self.save_profile_to_path_locked(&guard, &snapshot, path.as_ref())
+    }
+
+    /// Writes `snapshot` to `path`; the caller holds the profile save mutex.
+    pub(super) fn save_profile_to_path_locked(
+        &self,
+        _guard: &parking_lot::MutexGuard<'_, ()>,
+        snapshot: &ProfileConfig,
+        target: &std::path::Path,
+    ) -> RouteWardResult<()> {
         Self::reject_if_symlink(target)?;
-        let prof = self.profile.read().clone();
-        prof.save_to_path(target)?;
+        snapshot.save_to_path(target)?;
         Self::apply_and_verify_secure_file_if_elevated(target)?;
         self.telemetry.push_log(
             LogLevel::Info,
             COMPONENT_ENGINE,
-            format!("Saved profile \"{}\" to {}", prof.name, target.display()),
+            format!(
+                "Saved profile \"{}\" to {}",
+                snapshot.name,
+                target.display()
+            ),
         );
         Ok(())
     }
 
     /// Atomically saves the active profile to the daemon's fixed system profile path.
     pub fn save_profile_default(&self) -> RouteWardResult<()> {
+        let guard = self.profile_save_lock.lock();
+        let snapshot = self.profile.read().clone();
+        self.save_profile_default_locked(&guard, &snapshot)
+    }
+
+    /// Saves one `snapshot` to the system profile path and to its named-profile file (when it
+    /// exists); the caller holds the profile save mutex. The same snapshot drives the content
+    /// and the named-profile slug, so a concurrent switch cannot cross the two.
+    pub(super) fn save_profile_default_locked(
+        &self,
+        guard: &parking_lot::MutexGuard<'_, ()>,
+        snapshot: &ProfileConfig,
+    ) -> RouteWardResult<()> {
         let profile_path = self.constants.ipc.resolve_daemon_profile_path()?;
-        self.save_profile_to_path(&profile_path)?;
+        self.save_profile_to_path_locked(guard, snapshot, &profile_path)?;
         if let Ok(dir) = self.constants.ipc.resolve_daemon_profiles_dir() {
-            let active_id = self.profile.read().profile_id.clone();
-            if is_valid_profile_slug(&active_id) {
-                let named_path = dir.join(format!("{active_id}.json"));
+            if is_valid_profile_slug(&snapshot.profile_id) {
+                let named_path = dir.join(format!("{}.json", snapshot.profile_id));
                 if named_path.exists() {
-                    self.save_profile_to_path(&named_path)?;
+                    self.save_profile_to_path_locked(guard, snapshot, &named_path)?;
                 }
             }
         }

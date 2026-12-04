@@ -196,6 +196,10 @@ pub struct RouteWardController {
     pub(super) running: Arc<AtomicBool>,
     /// Serialises `start_engine` and `stop_engine`; listener tasks never take it.
     pub(super) engine_lifecycle: Arc<parking_lot::Mutex<()>>,
+    /// Serialises every profile save (snapshot, serialize, write, rename). Lock order: this
+    /// mutex first, then the `profile` RwLock; never save while holding the RwLock. Only taken
+    /// inside blocking code, never across an `.await`.
+    pub(super) profile_save_lock: Arc<parking_lot::Mutex<()>>,
     /// Shutdown signal and task handles of the current engine start, `None` while stopped.
     pub(super) engine_runtime: Arc<parking_lot::Mutex<Option<controller::EngineRuntime>>>,
     /// Persisted desired protection state and pause timer (only the daemon persists).

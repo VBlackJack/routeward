@@ -118,18 +118,35 @@ impl PacGenerator {
             if !Self::is_browser_applicable_rule(rule) {
                 continue;
             }
-            if let Some(cond) = Self::compile_rule_condition_js(rule) {
-                let target_expr = match &rule.action {
-                    RuleAction::Direct => "DIRECT",
-                    RuleAction::Proxy { .. } | RuleAction::Chain { .. } | RuleAction::Block => {
-                        &socks_target
-                    }
-                };
-                js.push_str(&format!(
-                    "  if ({cond}) return \"{}\";\n",
-                    escape_js_string(target_expr)
-                ));
+            // PAC only sees TCP browser requests: UDP rules can never apply to them.
+            if rule.protocol == TransportProtocol::Udp {
+                continue;
             }
+            let (cond, dropped) = Self::compile_rule_condition_js(rule);
+            if dropped {
+                // A criterion PAC cannot express was dropped, so the condition is only an
+                // approximation. A Direct rule must never be widened (skip it); any other
+                // rule is routed to the local SOCKS listener unconditionally, which then
+                // re-evaluates the full rule set.
+                if matches!(rule.action, RuleAction::Direct) {
+                    continue;
+                }
+                js.push_str(&format!(
+                    "  return \"{}\";\n",
+                    escape_js_string(&socks_target)
+                ));
+                continue;
+            }
+            let target_expr = match &rule.action {
+                RuleAction::Direct => "DIRECT",
+                RuleAction::Proxy { .. } | RuleAction::Chain { .. } | RuleAction::Block => {
+                    &socks_target
+                }
+            };
+            js.push_str(&format!(
+                "  if ({cond}) return \"{}\";\n",
+                escape_js_string(target_expr)
+            ));
         }
 
         let default_expr = match &profile.default_action {
@@ -155,7 +172,10 @@ impl PacGenerator {
         })
     }
 
-    fn compile_rule_condition_js(rule: &RoutingRule) -> Option<String> {
+    /// Returns the JS condition and whether any criterion was dropped because PAC cannot
+    /// express it (the condition is then only an approximation of the rule).
+    fn compile_rule_condition_js(rule: &RoutingRule) -> (String, bool) {
+        let mut dropped = false;
         let mut clauses: Vec<String> = Vec::new();
 
         if !rule.port_ranges.is_empty() {
@@ -174,6 +194,8 @@ impl PacGenerator {
                     } else {
                         pos_terms.push(expr);
                     }
+                } else {
+                    dropped = true;
                 }
             }
         }
@@ -187,6 +209,7 @@ impl PacGenerator {
                         pos_terms.push(expr);
                     }
                 } else {
+                    dropped = true;
                     tracing::debug!(
                         target: "routeward::pac",
                         "Skipping non-IPv4 CIDR \"{inner}\" in generated PAC rule \"{}\"",
@@ -204,9 +227,9 @@ impl PacGenerator {
         }
 
         if clauses.is_empty() {
-            Some("true".to_string())
+            ("true".to_string(), dropped)
         } else {
-            Some(clauses.join(" && "))
+            (clauses.join(" && "), dropped)
         }
     }
 
@@ -793,6 +816,74 @@ mod tests {
         let paused_pac = PacGenerator::generate(&profile, &constants, false);
         assert!(paused_pac.contains("return \"DIRECT\";"));
         assert!(!paused_pac.contains("SOCKS5"));
+    }
+
+    fn pac_rule(name: &str, action: RuleAction) -> RoutingRule {
+        RoutingRule {
+            id: name.to_string(),
+            name: name.to_string(),
+            enabled: true,
+            priority: 10,
+            process_patterns: Vec::new(),
+            domain_patterns: Vec::new(),
+            ip_cidrs: Vec::new(),
+            port_ranges: Vec::new(),
+            protocol: TransportProtocol::Tcp,
+            action,
+            expires_at: None,
+        }
+    }
+
+    fn pac_for_single_rule(rule: RoutingRule) -> String {
+        let constants = SystemConstants::load_embedded().unwrap();
+        let mut profile = sample_profile();
+        profile.rules = vec![rule];
+        profile.default_action = RuleAction::Proxy {
+            target_id: "edge-proxy".to_string(),
+        };
+        PacGenerator::generate(&profile, &constants, true)
+    }
+
+    #[test]
+    fn pac_skips_udp_only_direct_rule() {
+        let mut rule = pac_rule("udp-direct", RuleAction::Direct);
+        rule.protocol = TransportProtocol::Udp;
+        let pac = pac_for_single_rule(rule);
+        assert!(!pac.contains("return \"DIRECT\""), "{pac}");
+    }
+
+    #[test]
+    fn pac_skips_direct_rule_with_ipv6_only_criterion() {
+        let mut rule = pac_rule("v6-direct", RuleAction::Direct);
+        rule.ip_cidrs = vec!["2001:db8::/32".to_string()];
+        let pac = pac_for_single_rule(rule);
+        assert!(!pac.contains("return \"DIRECT\""), "{pac}");
+        assert!(!pac.contains("if (true)"), "{pac}");
+    }
+
+    #[test]
+    fn pac_routes_proxy_rule_with_dropped_regex_to_socks_unconditionally() {
+        let mut rule = pac_rule(
+            "regex-proxy",
+            RuleAction::Proxy {
+                target_id: "edge-proxy".to_string(),
+            },
+        );
+        rule.domain_patterns = vec!["regex:(?i)example".to_string()];
+        let pac = pac_for_single_rule(rule);
+        assert!(
+            pac.contains("  return \"SOCKS5 127.0.0.1:10808; SOCKS 127.0.0.1:10808\";"),
+            "{pac}"
+        );
+        assert!(!pac.contains("return \"DIRECT\""), "{pac}");
+    }
+
+    #[test]
+    fn pac_process_only_rule_keeps_true_condition() {
+        let mut rule = pac_rule("proc-direct", RuleAction::Direct);
+        rule.process_patterns = vec!["msedge.exe".to_string()];
+        let pac = pac_for_single_rule(rule);
+        assert!(pac.contains("if (true) return \"DIRECT\";"), "{pac}");
     }
 
     #[test]

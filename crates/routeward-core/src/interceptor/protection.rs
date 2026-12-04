@@ -247,7 +247,11 @@ impl RouteWardController {
                     .min(planned.saturating_sub(started.elapsed()));
                 tokio::time::sleep(remaining.min(Duration::from_millis(PAUSE_TIMER_POLL_MS))).await;
             }
-            controller.resume_after_pause(deadline);
+            // The resume starts the backend (subprocesses, fsync): keep it off the async
+            // workers. Aborting the pause task no longer cancels an in-flight resume; that is
+            // safe because the pause state is re-checked under its lock.
+            let _ =
+                tokio::task::spawn_blocking(move || controller.resume_after_pause(deadline)).await;
         });
         if let Some(previous) = self.protection.pause_task.lock().replace(handle) {
             previous.abort();

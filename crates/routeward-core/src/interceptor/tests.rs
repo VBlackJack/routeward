@@ -2157,6 +2157,119 @@ fn named_profiles_save_list_switch_and_delete() {
     let _ = std::fs::remove_dir_all(&temp_root);
 }
 
+fn profile_persistence_fixture(tag: &str) -> (RouteWardController, std::path::PathBuf) {
+    let temp_root = std::env::temp_dir().join(format!(
+        "routeward_{tag}_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&temp_root).expect("create temp root");
+    let temp_profile_path = temp_root
+        .join("profile.json")
+        .to_string_lossy()
+        .into_owned();
+    let mut constants = SystemConstants::load_embedded().expect("SystemConstants");
+    constants.ipc.windows_profile_path = temp_profile_path.clone();
+    constants.ipc.linux_profile_path = temp_profile_path;
+    let mut profile = ProfileConfig::load_embedded_default().expect("ProfileConfig");
+    profile.name = "Alpha".to_string();
+    profile.profile_id = "alpha".to_string();
+    let controller =
+        RouteWardController::new_with_log_dir(constants, profile, "en", temp_root.join("logs"));
+    (controller, temp_root)
+}
+
+#[test]
+fn concurrent_profile_saves_end_with_the_latest_state_on_disk() {
+    let (controller, temp_root) = profile_persistence_fixture("concurrent_saves");
+    controller
+        .save_named_profile(Some("alpha"), Some("Alpha"))
+        .expect("seed named profile");
+
+    std::thread::scope(|scope| {
+        for worker in 0..8 {
+            let ctrl = controller.clone();
+            scope.spawn(move || {
+                for step in 0..10 {
+                    ctrl.profile.write().name = format!("Alpha {worker}-{step}");
+                    ctrl.save_profile_default().expect("save");
+                }
+            });
+        }
+    });
+
+    let in_memory = controller.profile.read().name.clone();
+    let profile_path = controller
+        .constants
+        .ipc
+        .resolve_daemon_profile_path()
+        .expect("profile path");
+    let on_disk = ProfileConfig::load_from_path(&profile_path).expect("load default");
+    assert_eq!(on_disk.name, in_memory);
+    let named_path = controller
+        .constants
+        .ipc
+        .resolve_daemon_profiles_dir()
+        .expect("profiles dir")
+        .join("alpha.json");
+    let named = ProfileConfig::load_from_path(&named_path).expect("load named");
+    assert_eq!(named.name, in_memory);
+
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[test]
+fn switch_interleaved_with_saves_keeps_named_files_matching_their_slug() {
+    let (controller, temp_root) = profile_persistence_fixture("switch_saves");
+    controller
+        .save_named_profile(Some("alpha"), Some("Alpha"))
+        .expect("save alpha");
+    let mut beta = ProfileConfig::load_embedded_default().expect("ProfileConfig");
+    beta.name = "Beta".to_string();
+    beta.profile_id = "beta".to_string();
+    controller.replace_profile(beta).expect("valid profile");
+    controller
+        .save_named_profile(Some("beta"), Some("Beta"))
+        .expect("save beta");
+
+    std::thread::scope(|scope| {
+        let switcher = controller.clone();
+        scope.spawn(move || {
+            for step in 0..20 {
+                let slug = if step % 2 == 0 { "alpha" } else { "beta" };
+                switcher.switch_named_profile(slug).expect("switch");
+            }
+        });
+        for _ in 0..2 {
+            let saver = controller.clone();
+            scope.spawn(move || {
+                for _ in 0..20 {
+                    saver.save_profile_default().expect("save");
+                }
+            });
+        }
+    });
+
+    let dir = controller
+        .constants
+        .ipc
+        .resolve_daemon_profiles_dir()
+        .expect("profiles dir");
+    for slug in ["alpha", "beta"] {
+        let loaded =
+            ProfileConfig::load_from_path(dir.join(format!("{slug}.json"))).expect("load named");
+        assert_eq!(
+            loaded.profile_id, slug,
+            "named file {slug} holds another profile"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
 #[tokio::test]
 async fn v4_and_v6_listeners_share_a_port_through_the_exclusive_bind_helpers() {
     if std::net::TcpListener::bind("[::1]:0").is_err() {
