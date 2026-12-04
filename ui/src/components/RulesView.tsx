@@ -54,9 +54,15 @@ import {
   toSimpleActionChoice
 } from '../services/friendly';
 import {
+  formatPortSpec,
+  mergeCommaPattern,
+  parsePortSpec,
+  requiresAdvancedEditor,
+  splitList
+} from '../services/ruleForm';
+import {
   ConnectionRequest,
   FoxyProxyImportResult,
-  PortRange,
   ProxyChain,
   ProxyNode,
   RoutingRule,
@@ -65,7 +71,7 @@ import {
   SystemApplicationEntry,
   TransportProtocol
 } from '../types/routeward';
-import { ExperienceMode } from './QuickSetupWizardModal';
+import type { ExperienceMode } from './QuickSetupWizardModal';
 import { ModalContainer } from './ModalContainer';
 import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 import { TemporaryRuleBadge } from './TemporaryRuleBadge';
@@ -95,55 +101,6 @@ interface RulesViewProps {
 interface SiteCheckEntry {
   host: string;
   result: RuleEvaluationResult | null;
-}
-
-function parsePortSpec(spec: string): PortRange[] {
-  const ranges: PortRange[] = [];
-  for (const part of spec.split(',')) {
-    const trimmed = part.trim();
-    if (!trimmed) continue;
-    if (trimmed.includes('-')) {
-      const [s, e] = trimmed.split('-').map((n) => Number(n.trim()));
-      if (!Number.isNaN(s) && !Number.isNaN(e)) {
-        ranges.push({ start: s, end: e });
-      }
-    } else {
-      const p = Number(trimmed);
-      if (!Number.isNaN(p) && p > 0) {
-        ranges.push({ start: p, end: p });
-      }
-    }
-  }
-  return ranges;
-}
-
-function formatPortSpec(ranges: PortRange[]): string {
-  return ranges
-    .map((r) => (r.start === r.end ? `${r.start}` : `${r.start}-${r.end}`))
-    .join(', ');
-}
-
-function mergeCommaPattern(current: string, item: string): string {
-  const existing = current
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (existing.some((entry) => entry.toLowerCase() === item.toLowerCase())) {
-    return current;
-  }
-  return [...existing, item].join(', ');
-}
-
-function requiresAdvancedEditor(rule: RoutingRule): boolean {
-  const hasProcesses = rule.processPatterns.length > 0;
-  const hasDomains = rule.domainPatterns.length > 0;
-  return (
-    rule.ipCidrs.length > 0 ||
-    rule.portRanges.length > 0 ||
-    rule.protocol !== 'any' ||
-    rule.action.type === 'chain' ||
-    (!hasProcesses && !hasDomains)
-  );
 }
 
 export const RulesView: React.FC<RulesViewProps> = ({
@@ -529,12 +486,6 @@ export const RulesView: React.FC<RulesViewProps> = ({
         return ShieldAlert;
     }
   };
-
-  const splitList = (raw: string) =>
-    raw
-      .split(',')
-      .map((entry) => entry.trim())
-      .filter(Boolean);
 
   /** Application and website lists the Simple form currently describes, as they will be saved. */
   const readSimpleTargets = () => {
