@@ -15,7 +15,9 @@
  */
 
 use crate::config::ProxyCredentials;
-use crate::error::{RouteWardError, RouteWardResult, ERR_KEY_AUTH_REJECTED};
+use crate::error::{
+    RouteWardError, RouteWardResult, ERR_KEY_AUTH_REJECTED, ERR_KEY_CREDENTIALS_REQUIRED,
+};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 
@@ -41,6 +43,14 @@ impl SspiScheme {
         };
         name.encode_utf16().collect()
     }
+}
+
+/// True when `sid` identifies a Windows service account whose implicit SSPI identity is the
+/// machine itself: LocalSystem (`S-1-5-18`), LocalService (`S-1-5-19`), NetworkService
+/// (`S-1-5-20`) or a per-service SID (`S-1-5-80-...`). Pure string check, usable on any OS.
+pub fn is_service_account_sid(sid: &str) -> bool {
+    let sid = sid.trim().to_ascii_uppercase();
+    matches!(sid.as_str(), "S-1-5-18" | "S-1-5-19" | "S-1-5-20") || sid.starts_with("S-1-5-80-")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,6 +170,26 @@ mod win_impl {
         }
     }
 
+    /// Whether this process token belongs to a service account (cached after the first call).
+    /// Implicit SSPI credentials would then be the machine account, which must never answer a
+    /// proxy challenge on behalf of an arbitrary, user-configured proxy. Fails closed: when the
+    /// token user cannot be read the process is treated as a service account.
+    fn process_runs_as_service_account() -> bool {
+        static IS_SERVICE_ACCOUNT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *IS_SERVICE_ACCOUNT.get_or_init(|| {
+            let is_service = crate::ipc::transport::current_user_sid_string()
+                .map(|sid| is_service_account_sid(&sid))
+                .unwrap_or(true);
+            if is_service {
+                tracing::warn!(
+                    target: "routeward::proxy::sspi",
+                    "Implicit Windows credentials are disabled for a service account; configure explicit proxy credentials for NTLM/Negotiate"
+                );
+            }
+            is_service
+        })
+    }
+
     impl SspiClientSession {
         pub fn acquire(
             scheme: SspiScheme,
@@ -224,6 +254,11 @@ mod win_impl {
                     )
                 }
             } else {
+                if process_runs_as_service_account() {
+                    return Err(RouteWardError::AuthenticationRejected {
+                        key: ERR_KEY_CREDENTIALS_REQUIRED,
+                    });
+                }
                 unsafe {
                     AcquireCredentialsHandleW(
                         null(),
@@ -437,6 +472,28 @@ mod tests {
         assert_eq!(scheme, Some(SspiScheme::Negotiate));
         let token = extract_challenge_token(&headers, SspiScheme::Negotiate);
         assert_eq!(token.as_deref(), Some(b"challenge".as_slice()));
+    }
+
+    #[test]
+    fn service_account_sids_are_detected() {
+        for sid in [
+            "S-1-5-18",
+            "S-1-5-19",
+            "S-1-5-20",
+            " s-1-5-18 ",
+            "S-1-5-80-123-456",
+        ] {
+            assert!(is_service_account_sid(sid), "{sid}");
+        }
+        for sid in [
+            "S-1-5-21-1-2-3-1001",
+            "S-1-5-32-544",
+            "S-1-5-180",
+            "S-1-5-181",
+            "",
+        ] {
+            assert!(!is_service_account_sid(sid), "{sid}");
+        }
     }
 
     #[cfg(windows)]

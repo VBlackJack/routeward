@@ -1056,6 +1056,7 @@
       "handshake_failed": "Le proxy a répondu de façon inattendue. Vérifiez que son type, son adresse et son port sont corrects.",
       "connection_timeout": "Le proxy n'a pas répondu à temps. Vérifiez son adresse et son port, ainsi que votre connexion Internet.",
       "auth_rejected": "Le proxy a refusé votre identifiant ou votre mot de passe. Vérifiez-les puis réessayez.",
+      "credentials_required": "Le proxy demande une authentification Windows, mais RouteWard s'exécute comme service système et n'utilisera pas le compte de la machine. Saisissez un identifiant et un mot de passe pour ce proxy.",
       "udp_not_supported": "Ce proxy ne peut pas transporter les appels, les jeux et les autres échanges en temps réel. Choisissez un autre proxy pour ces applications.",
       "invalid_uri": "Ce lien n'est pas un lien de proxy valide. Il doit ressembler à socks5://adresse:port, http://adresse:port ou https://adresse:port."
     },

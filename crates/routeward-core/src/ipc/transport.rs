@@ -839,7 +839,8 @@ fn query_current_user_sid_string() -> RouteWardResult<String> {
             });
         }
 
-        let mut buffer = vec![0u8; needed as usize];
+        // `TOKEN_USER` holds pointers: back the buffer with `u64` so it is 8-byte aligned.
+        let mut buffer = vec![0u64; (needed as usize).div_ceil(std::mem::size_of::<u64>())];
         if GetTokenInformation(
             token,
             TokenUser,

@@ -1236,7 +1236,15 @@ mod tests {
             ProxyCredentials::new("bob", "s3cret"),
         ));
         assert!(stored_has_password(&controller, "p-real"));
-        controller.upsert_proxy(proxy_with_auth("p-real", forged()));
+        // The username must be unchanged: a stored password only follows the same identity.
+        controller.upsert_proxy(proxy_with_auth(
+            "p-real",
+            ProxyCredentials {
+                username: "bob".to_string(),
+                password: None,
+                has_password: true,
+            },
+        ));
         assert!(stored_has_password(&controller, "p-real"));
         assert_eq!(
             controller

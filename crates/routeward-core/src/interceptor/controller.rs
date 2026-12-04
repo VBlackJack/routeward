@@ -160,6 +160,46 @@ fn run_blocking_section<R>(f: impl FnOnce() -> R) -> R {
     }
 }
 
+/// Normalizes an optional SNI for comparison: trimmed, ASCII-lowercased, empty treated as absent.
+fn normalized_sni(sni: Option<&str>) -> Option<String> {
+    sni.map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+}
+
+/// True when `incoming` still targets the same endpoint and identity as `existing`, so a stored
+/// password may be reused: same host (trimmed, case-insensitive), port, protocol, TLS flags, SNI
+/// and username (trimmed). Any change could redirect the credentials to a different server.
+fn same_credential_endpoint(existing: &ProxyNode, incoming: &ProxyNode) -> bool {
+    let username = |n: &ProxyNode| n.auth.as_ref().map(|a| a.username.trim().to_string());
+    existing.id == incoming.id
+        && existing
+            .host
+            .trim()
+            .eq_ignore_ascii_case(incoming.host.trim())
+        && existing.port == incoming.port
+        && existing.protocol == incoming.protocol
+        && existing.tls == incoming.tls
+        && existing.tls_skip_verify == incoming.tls_skip_verify
+        && normalized_sni(existing.sni.as_deref()) == normalized_sni(incoming.sni.as_deref())
+        && username(existing) == username(incoming)
+}
+
+/// Fills a missing incoming password from the stored one, only when the endpoint and identity
+/// are unchanged (see [`same_credential_endpoint`]); otherwise the node ends up without a stored
+/// password. Always recomputes `has_password` from the real stored value.
+pub(crate) fn carry_over_stored_password(existing: &ProxyNode, incoming: &mut ProxyNode) {
+    let same_endpoint = same_credential_endpoint(existing, incoming);
+    let Some(incoming_creds) = incoming.auth.as_mut() else {
+        return;
+    };
+    if incoming_creds.password.is_none() && same_endpoint {
+        if let Some(existing_creds) = existing.auth.as_ref() {
+            incoming_creds.password = existing_creds.password.clone();
+        }
+    }
+    incoming_creds.has_password = incoming_creds.has_stored_password();
+}
+
 impl RouteWardController {
     pub fn new(constants: SystemConstants, profile: ProfileConfig, locale: &str) -> Self {
         let log_dir = constants.telemetry.resolve_process_log_dir();
@@ -2168,14 +2208,7 @@ impl RouteWardController {
         {
             let mut prof = self.profile.write();
             if let Some(existing) = prof.proxies.iter_mut().find(|p| p.id == node.id) {
-                if let Some(ref mut incoming_creds) = node.auth {
-                    if incoming_creds.password.is_none() {
-                        if let Some(ref existing_creds) = existing.auth {
-                            incoming_creds.password = existing_creds.password.clone();
-                        }
-                    }
-                    incoming_creds.has_password = incoming_creds.has_stored_password();
-                }
+                carry_over_stored_password(existing, &mut node);
                 *existing = node;
             } else {
                 if let Some(ref mut incoming_creds) = node.auth {
@@ -2341,17 +2374,13 @@ impl RouteWardController {
         let (security_changed, dns_changed, proxies_changed) = {
             let mut prof = self.profile.write();
             for incoming_node in &mut new_profile.proxies {
-                if let Some(ref mut incoming_creds) = incoming_node.auth {
-                    if incoming_creds.password.is_none() {
-                        if let Some(existing_node) =
-                            prof.proxies.iter().find(|p| p.id == incoming_node.id)
-                        {
-                            if let Some(ref existing_creds) = existing_node.auth {
-                                incoming_creds.password = existing_creds.password.clone();
-                            }
+                match prof.proxies.iter().find(|p| p.id == incoming_node.id) {
+                    Some(existing_node) => carry_over_stored_password(existing_node, incoming_node),
+                    None => {
+                        if let Some(ref mut incoming_creds) = incoming_node.auth {
+                            incoming_creds.has_password = incoming_creds.has_stored_password();
                         }
                     }
-                    incoming_creds.has_password = incoming_creds.has_stored_password();
                 }
             }
             let sec_diff = prof.security_policy != new_profile.security_policy;
@@ -3097,5 +3126,127 @@ mod tests {
         controller.dns_server_tracker.configure(&[], &[]);
         controller.refresh_dns_server_tracker();
         assert!(controller.dns_server_tracker.is_empty());
+    }
+
+    fn credentialed_node(id: &str) -> ProxyNode {
+        ProxyNode {
+            id: id.to_string(),
+            name: id.to_string(),
+            protocol: crate::config::ProxyProtocol::Http,
+            host: "proxy.example.com".to_string(),
+            port: 8080,
+            auth: Some(crate::config::ProxyCredentials::new("alice", "s3cret")),
+            udp_enabled: false,
+            tls: false,
+            tls_skip_verify: false,
+            sni: None,
+            enabled: true,
+            last_latency_ms: None,
+            exit_ip: None,
+        }
+    }
+
+    /// Incoming copy of `node` as a client sends it: same identity, no password.
+    fn passwordless_edit(node: &ProxyNode) -> ProxyNode {
+        let mut edit = node.clone();
+        if let Some(auth) = edit.auth.as_mut() {
+            auth.password = None;
+            auth.has_password = false;
+        }
+        edit
+    }
+
+    fn stored_password(controller: &RouteWardController, id: &str) -> Option<String> {
+        controller
+            .profile
+            .read()
+            .proxies
+            .iter()
+            .find(|p| p.id == id)
+            .and_then(|p| p.auth.as_ref())
+            .and_then(|a| a.password.clone())
+    }
+
+    fn controller_with_stored_proxy(node: &ProxyNode) -> RouteWardController {
+        let mut profile = test_profile();
+        profile.proxies = vec![node.clone()];
+        RouteWardController::new(test_constants(), profile, "en")
+    }
+
+    #[test]
+    fn upsert_proxy_keeps_the_stored_password_for_an_unchanged_endpoint() {
+        let stored = credentialed_node("p1");
+        let controller = controller_with_stored_proxy(&stored);
+
+        let mut edit = passwordless_edit(&stored);
+        edit.name = "renamed".to_string();
+        edit.host = " PROXY.example.com ".to_string();
+        controller.upsert_proxy(edit);
+
+        assert_eq!(
+            stored_password(&controller, "p1").as_deref(),
+            Some("s3cret")
+        );
+        let prof = controller.profile.read();
+        assert!(prof.proxies[0].auth.as_ref().expect("auth").has_password);
+    }
+
+    #[test]
+    fn upsert_proxy_drops_the_stored_password_when_the_endpoint_changes() {
+        let stored = credentialed_node("p1");
+        type Mutation = Box<dyn Fn(&mut ProxyNode)>;
+        let variants: Vec<(&str, Mutation)> = vec![
+            ("host", Box::new(|n| n.host = "attacker.example.net".into())),
+            ("port", Box::new(|n| n.port = 9999)),
+            (
+                "protocol",
+                Box::new(|n| n.protocol = crate::config::ProxyProtocol::Socks5),
+            ),
+            ("tls", Box::new(|n| n.tls = true)),
+            ("skip_verify", Box::new(|n| n.tls_skip_verify = true)),
+            (
+                "sni",
+                Box::new(|n| n.sni = Some("other.example.net".into())),
+            ),
+            (
+                "username",
+                Box::new(|n| n.auth.as_mut().expect("auth").username = "bob".into()),
+            ),
+        ];
+        for (label, mutate) in variants {
+            let controller = controller_with_stored_proxy(&stored);
+            let mut edit = passwordless_edit(&stored);
+            mutate(&mut edit);
+            controller.upsert_proxy(edit);
+
+            assert_eq!(stored_password(&controller, "p1"), None, "{label}");
+            let prof = controller.profile.read();
+            assert!(
+                !prof.proxies[0].auth.as_ref().expect("auth").has_password,
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn replace_profile_applies_the_same_password_carry_over_rule() {
+        let stored = credentialed_node("p1");
+
+        let controller = controller_with_stored_proxy(&stored);
+        let mut kept = test_profile();
+        kept.proxies = vec![passwordless_edit(&stored)];
+        controller.replace_profile(kept).expect("replace");
+        assert_eq!(
+            stored_password(&controller, "p1").as_deref(),
+            Some("s3cret")
+        );
+
+        let controller = controller_with_stored_proxy(&stored);
+        let mut repointed = passwordless_edit(&stored);
+        repointed.host = "attacker.example.net".to_string();
+        let mut dropped = test_profile();
+        dropped.proxies = vec![repointed];
+        controller.replace_profile(dropped).expect("replace");
+        assert_eq!(stored_password(&controller, "p1"), None);
     }
 }
