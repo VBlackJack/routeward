@@ -20,6 +20,7 @@ use routeward_core::ipc::protocol::DaemonFullState;
 use routeward_core::ipc::{generate_ephemeral_token, DaemonIpcService, IpcCallError};
 use routeward_core::telemetry::LogLevel;
 use serde::Deserialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -105,6 +106,12 @@ fn request_without_crlf_header_terminator_is_malformed() {
     assert_eq!(extract_json_body("GET / HTTP/1.1\n\n{}"), "");
 }
 
+/// Upper bound on drip bytes (one per interval), longer than the total request deadline.
+const SLOW_DRIP_MAX_BYTES: usize = 80;
+const SLOW_DRIP_INTERVAL_MS: u64 = 100;
+const SLOW_DRIP_READ_LIMIT_SECS: u64 = 15;
+const SLOW_DRIP_READ_CHUNK_BYTES: usize = 1024;
+
 #[tokio::test]
 async fn slow_drip_client_receives_a_real_408_response() {
     let constants = SystemConstants::load_embedded().expect("SystemConstants");
@@ -126,20 +133,45 @@ async fn slow_drip_client_receives_a_real_408_response() {
         .await
         .expect("connect");
     let (mut read_half, mut write_half) = client.into_split();
+    // Set as soon as the first response byte arrives: the drip must stop writing then, because a
+    // byte sent after the server closed would make the peer answer with a reset.
+    let response_started = Arc::new(AtomicBool::new(false));
+    let response_started_for_drip = Arc::clone(&response_started);
     let drip = tokio::spawn(async move {
         // One byte per interval, well inside the per-read timeout, never completing the request.
-        for _ in 0..80 {
-            if write_half.write_all(b"G").await.is_err() {
+        for _ in 0..SLOW_DRIP_MAX_BYTES {
+            if response_started_for_drip.load(Ordering::SeqCst)
+                || write_half.write_all(b"G").await.is_err()
+            {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep(Duration::from_millis(SLOW_DRIP_INTERVAL_MS)).await;
         }
     });
     let mut resp = Vec::new();
-    tokio::time::timeout(Duration::from_secs(15), read_half.read_to_end(&mut resp))
-        .await
-        .expect("the server must answer once the total deadline elapses")
-        .expect("read response");
+    tokio::time::timeout(Duration::from_secs(SLOW_DRIP_READ_LIMIT_SECS), async {
+        let mut chunk = [0u8; SLOW_DRIP_READ_CHUNK_BYTES];
+        loop {
+            match read_half.read(&mut chunk).await {
+                Ok(0) => break,
+                Ok(n) => {
+                    response_started.store(true, Ordering::SeqCst);
+                    resp.extend_from_slice(&chunk[..n]);
+                }
+                // A reset after the complete response was received is the server closing with a
+                // late drip byte still unread: the response itself is intact.
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::ConnectionReset
+                        && String::from_utf8_lossy(&resp).contains("request_timeout") =>
+                {
+                    break;
+                }
+                Err(e) => panic!("read response: {e}"),
+            }
+        }
+    })
+    .await
+    .expect("the server must answer once the total deadline elapses");
     let text = String::from_utf8_lossy(&resp);
     assert!(
         text.starts_with("HTTP/1.1 408 Request Timeout"),

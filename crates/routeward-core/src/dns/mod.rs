@@ -1032,19 +1032,8 @@ mod tests {
         let first = dir.join("first.conf");
         let second = dir.join("second.conf");
         let missing = dir.join("missing.conf");
-        std::fs::write(
-            &first,
-            "search corp.example eng.example
-",
-        )
-        .expect("write first");
-        std::fs::write(
-            &second,
-            "domain eng.example
-search lab.example
-",
-        )
-        .expect("write second");
+        std::fs::write(&first, "search corp.example eng.example\n").expect("write first");
+        std::fs::write(&second, "domain eng.example\nsearch lab.example\n").expect("write second");
 
         let paths = [
             first.to_str().expect("utf-8 path"),

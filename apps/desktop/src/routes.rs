@@ -47,6 +47,8 @@ const HTTP_READ_TIMEOUT_MS: u64 = 2000;
 pub const HTTP_REQUEST_TOTAL_DEADLINE_MS: u64 = 5000;
 /// HTTP status used when the total request deadline elapses.
 const REQUEST_TIMEOUT_STATUS: u16 = 408;
+/// HTTP status used when the request exceeds the header or body size cap.
+const PAYLOAD_TOO_LARGE_STATUS: u16 = 413;
 /// HTTP status returned when a system operation (proxy, PAC, autostart, launch) fails.
 const SYSTEM_ERROR_STATUS: u16 = 500;
 /// Cap on concurrent `/api/events` streams, kept apart from the short-request admission slots.
@@ -88,7 +90,7 @@ async fn read_http_request_parts(stream: &mut TcpStream) -> Result<String, u16> 
             Ok(Err(_)) | Err(_) => break,
         };
         if raw.len().saturating_add(n) > HTTP_MAX_HEADER_BYTES + HTTP_MAX_BODY_BYTES {
-            return Err(413);
+            return Err(PAYLOAD_TOO_LARGE_STATUS);
         }
         raw.extend_from_slice(&chunk[..n]);
         if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -107,7 +109,7 @@ async fn read_http_request_parts(stream: &mut TcpStream) -> Result<String, u16> 
                 })
                 .unwrap_or(0);
             if content_length > HTTP_MAX_BODY_BYTES {
-                return Err(413);
+                return Err(PAYLOAD_TOO_LARGE_STATUS);
             }
             let target_len = pos + 4 + content_length;
             while raw.len() < target_len {
@@ -121,7 +123,7 @@ async fn read_http_request_parts(stream: &mut TcpStream) -> Result<String, u16> 
                     Ok(Ok(bn)) => {
                         raw.extend_from_slice(&chunk[..bn]);
                         if raw.len() > HTTP_MAX_HEADER_BYTES + HTTP_MAX_BODY_BYTES {
-                            return Err(413);
+                            return Err(PAYLOAD_TOO_LARGE_STATUS);
                         }
                     }
                 }
@@ -130,7 +132,7 @@ async fn read_http_request_parts(stream: &mut TcpStream) -> Result<String, u16> 
             break;
         }
         if raw.len() > HTTP_MAX_HEADER_BYTES {
-            return Err(413);
+            return Err(PAYLOAD_TOO_LARGE_STATUS);
         }
     }
 
@@ -1271,7 +1273,7 @@ pub async fn serve_loopback_http_connection<FStatic>(
     let _ = stream.set_nodelay(true);
     let req = match read_bounded_http_request(&mut stream).await {
         Ok(r) => r,
-        Err(status @ (408 | 413)) => {
+        Err(status) if status == REQUEST_TIMEOUT_STATUS || status == PAYLOAD_TOO_LARGE_STATUS => {
             let body: &[u8] = if status == REQUEST_TIMEOUT_STATUS {
                 b"{\"error\":\"request_timeout\"}"
             } else {

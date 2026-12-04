@@ -1870,7 +1870,7 @@ async fn final_anti_fake_ip_egress_guard_blocks_tcp_and_udp_on_both_backends() {
             true,
             true,
             &[],
-            "198.18.0.0/15".parse().expect("default Fake-IP CIDR"),
+            crate::interceptor::nftables::default_fake_ip_net(),
         );
     assert!(nft_ruleset.contains("meta mark 21079 ip daddr 198.18.0.0/15 drop"));
     assert!(nft_ruleset.contains("meta mark != 21080 ip daddr 198.18.0.0/15 drop"));
@@ -2365,8 +2365,12 @@ async fn windows_udp_listeners_refuse_a_second_local_binder() {
 async fn test_all_proxies_probes_concurrently_and_keeps_profile_order() {
     // Each fake proxy accepts, stays silent for a fixed delay, then closes: the SOCKS5 handshake
     // fails once the delay elapses. Delays shrink along the profile order so a completion-order
-    // result would come back reversed.
+    // result would come back reversed. Overlap is proven by the peak number of connections held
+    // open at once, not by wall-clock time.
     const SILENT_DELAYS_MS: [u64; 3] = [600, 400, 200];
+    const MIN_CONCURRENT_PROBES: usize = 2;
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let peak_in_flight = Arc::new(AtomicUsize::new(0));
     let mut profile = ProfileConfig::load_embedded_default().expect("ProfileConfig");
     profile.proxies.clear();
     let mut server_tasks = Vec::new();
@@ -2376,10 +2380,15 @@ async fn test_all_proxies_probes_concurrently_and_keeps_profile_order() {
         profile
             .proxies
             .push(make_proxy_node(&format!("slow-{index}"), port, None, None));
+        let in_flight = Arc::clone(&in_flight);
+        let peak_in_flight = Arc::clone(&peak_in_flight);
         server_tasks.push(tokio::spawn(async move {
             if let Ok((stream, _)) = listener.accept().await {
+                let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                peak_in_flight.fetch_max(now, Ordering::SeqCst);
                 tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                 drop(stream);
+                in_flight.fetch_sub(1, Ordering::SeqCst);
             }
         }));
     }
@@ -2387,14 +2396,12 @@ async fn test_all_proxies_probes_concurrently_and_keeps_profile_order() {
     let constants = SystemConstants::load_embedded().expect("SystemConstants");
     let controller = RouteWardController::new(constants, profile, "en");
 
-    let started = Instant::now();
     let reports = controller.test_all_proxies().await;
-    let elapsed = started.elapsed();
 
-    let sequential_ms: u64 = SILENT_DELAYS_MS.iter().sum();
+    let peak = peak_in_flight.load(Ordering::SeqCst);
     assert!(
-        elapsed < Duration::from_millis(sequential_ms * 5 / 6),
-        "probes must overlap: {elapsed:?} against {sequential_ms} ms sequential"
+        peak >= MIN_CONCURRENT_PROBES,
+        "probes must overlap: at most {peak} connection(s) were open at the same time"
     );
     let ids: Vec<&str> = reports.iter().map(|r| r.proxy_id.as_str()).collect();
     assert_eq!(ids, ["slow-0", "slow-1", "slow-2"]);

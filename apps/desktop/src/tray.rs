@@ -376,8 +376,13 @@ impl TrayWindowState {
             nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
             *nid
         };
+        // SAFETY: `nid_add` is a fully initialised NOTIFYICONDATAW owned by this call. NIM_ADD
+        // fails when an icon with this UID already exists (for example after a spurious
+        // TaskbarCreated), so fall back to updating that existing icon in place.
         unsafe {
-            if Shell_NotifyIconW(NIM_ADD, &nid_add) == 0 {
+            if Shell_NotifyIconW(NIM_ADD, &nid_add) == 0
+                && Shell_NotifyIconW(NIM_MODIFY, &nid_add) == 0
+            {
                 return false;
             }
         }
@@ -410,6 +415,10 @@ impl TrayWindowState {
                     None,
                 );
             }
+        }
+        if registered {
+            // A balloon queued while the icon was missing could not be shown then.
+            self.show_pending_alert();
         }
         registered
     }

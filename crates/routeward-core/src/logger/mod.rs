@@ -451,12 +451,9 @@ mod tests {
             assert!(q[0].contains("first") && q[1].contains("second"));
         }
 
-        logger.inner.requeue_front(vec![
-            "x
-"
-            .to_string();
-            MAX_PENDING_LINES + 5
-        ]);
+        logger
+            .inner
+            .requeue_front(vec!["x\n".to_string(); MAX_PENDING_LINES + 5]);
         assert_eq!(logger.inner.queue.lock().len(), MAX_PENDING_LINES);
 
         let _ = fs::remove_file(&blocker);

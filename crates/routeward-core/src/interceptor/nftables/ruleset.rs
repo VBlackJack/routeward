@@ -20,7 +20,7 @@ use super::*;
 pub(super) const LEGACY_FAKE_IP_CIDR: &str = "198.18.0.0/15";
 
 /// Parses [`LEGACY_FAKE_IP_CIDR`] into an [`Ipv4Net`].
-pub(super) fn default_fake_ip_net() -> Ipv4Net {
+pub(crate) fn default_fake_ip_net() -> Ipv4Net {
     LEGACY_FAKE_IP_CIDR
         .parse()
         .expect("LEGACY_FAKE_IP_CIDR is a valid IPv4 CIDR")

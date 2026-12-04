@@ -31,7 +31,9 @@ const SKIPPED_DIRS_AT_ROOT: &[&str] = &["local", "logs", "third_party"];
 /// encoded so that this file itself never spells it out.
 const TOOL_DIR_NAME_BYTES: &[u8] = &[0x2e, 0x63, 0x6c, 0x61, 0x75, 0x64, 0x65];
 
-/// Bytes of tool-name needles that no repository text may contain (checked on this file too).
+/// Bytes of tool names, so this file never spells them out. Entry 0 builds the "generated with"
+/// needle scanned across all repository text; every entry is checked against this guard's own
+/// source (`guard_source_never_spells_out_a_tool_name`).
 const FORBIDDEN_TOOL_NAME_BYTES: &[&[u8]] = &[
     &[0x63, 0x6c, 0x61, 0x75, 0x64, 0x65],
     &[0x61, 0x6e, 0x74, 0x68, 0x72, 0x6f, 0x70, 0x69, 0x63],

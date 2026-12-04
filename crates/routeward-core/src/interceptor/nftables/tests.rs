@@ -295,17 +295,9 @@ fn ip6_fallback_with_kill_switch_rejects_everything_except_loopback_and_own_mark
     assert!(!rules.contains("echo-request"));
     let nd_pos = rules.find("icmpv6 type").unwrap();
     assert!(nd_pos < rules.find("meta l4proto tcp reject").unwrap());
-    assert!(rules.contains(
-        "        reject
-"
-    ));
+    assert!(rules.contains("        reject\n"));
     let mark_pos = rules.find("meta mark 21079 return").unwrap();
-    let reject_pos = rules
-        .find(
-            "        reject
-",
-        )
-        .unwrap();
+    let reject_pos = rules.find("        reject\n").unwrap();
     assert!(
         mark_pos < reject_pos,
         "own-mark accept must precede the catch-all reject"
@@ -326,10 +318,7 @@ fn ip6_fallback_without_kill_switch_keeps_dns_and_dot_guard_only() {
     );
     assert!(rules.contains("udp dport 53 reject"));
     assert!(rules.contains("tcp dport 853 reject with tcp reset"));
-    assert!(!rules.contains(
-        "        reject
-"
-    ));
+    assert!(!rules.contains("        reject\n"));
     assert!(!rules.contains("l4proto"));
 
     let no_dot = NftablesInterceptor::build_nft_ip6_fallback_guard_ruleset(
@@ -346,10 +335,7 @@ fn ip6_fallback_without_kill_switch_keeps_dns_and_dot_guard_only() {
 
 #[test]
 fn table_listing_membership_is_locale_independent() {
-    let listing = "table inet filter
-table ip routeward
-table ip6 other
-";
+    let listing = "table inet filter\ntable ip routeward\ntable ip6 other\n";
     assert!(NftablesInterceptor::tables_listing_contains(
         listing,
         "ip",
