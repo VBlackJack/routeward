@@ -28,6 +28,15 @@ const FOCUSABLE_SELECTOR =
   'a[href], input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /**
+ * Mounted modals, oldest first. Only the last entry (the topmost modal)
+ * handles Escape and Tab, so stacked modals never close or trap focus together.
+ */
+const modalStack: symbol[] = [];
+
+/** Whether at least one modal is currently mounted (used to ignore global shortcuts). */
+export const isAnyModalOpen = (): boolean => modalStack.length > 0;
+
+/**
  * Shared accessible modal wrapper that handles ARIA dialog semantics, Escape
  * key closing, backdrop click closing, initial focus, and focus restoration.
  */
@@ -47,6 +56,8 @@ export const ModalContainer: React.FC<ModalContainerProps> = ({
 
   useEffect(() => {
     const previouslyFocused = document.activeElement as HTMLElement | null;
+    const modalId = Symbol('modal');
+    modalStack.push(modalId);
     const node = containerRef.current;
     const listFocusable = (): HTMLElement[] =>
       node
@@ -64,6 +75,9 @@ export const ModalContainer: React.FC<ModalContainerProps> = ({
     }
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (modalStack[modalStack.length - 1] !== modalId) {
+        return;
+      }
       if (e.key === 'Escape') {
         e.preventDefault();
         onCloseRef.current();
@@ -95,6 +109,10 @@ export const ModalContainer: React.FC<ModalContainerProps> = ({
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
+      const stackIndex = modalStack.indexOf(modalId);
+      if (stackIndex >= 0) {
+        modalStack.splice(stackIndex, 1);
+      }
       if (previouslyFocused && typeof previouslyFocused.focus === 'function') {
         previouslyFocused.focus();
       }

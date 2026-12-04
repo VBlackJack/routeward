@@ -57,7 +57,7 @@ const ToastItem: React.FC<ToastItemProps> = ({ toast, onDismiss }) => {
 
   return (
     <div
-      role={toast.severity === 'error' ? 'alert' : 'status'}
+      role={toast.severity === 'error' ? 'alert' : undefined}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       onFocus={() => setFocused(true)}
@@ -109,12 +109,14 @@ export const ToastStack: React.FC<ToastStackProps> = ({ toasts, onDismiss }) => 
     onDismissRef.current(id);
   }, []);
 
-  if (toasts.length === 0) {
-    return null;
-  }
-
+  // The live region is always mounted so assistive technology registers it
+  // before the first message is inserted (a region added with its content is often skipped).
   return (
-    <div className="fixed bottom-12 right-6 z-50 flex flex-col gap-2">
+    <div
+      role="status"
+      aria-live="polite"
+      className="fixed bottom-12 right-6 z-50 flex flex-col gap-2"
+    >
       {toasts.map((toast) => (
         <ToastItem key={toast.id} toast={toast} onDismiss={stableDismiss} />
       ))}

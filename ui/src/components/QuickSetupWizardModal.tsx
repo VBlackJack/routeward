@@ -31,6 +31,7 @@ import {
   X
 } from 'lucide-react';
 import { ModalContainer } from './ModalContainer';
+import { handleRadioGroupKeyDown, radioTabIndex } from './radioGroupKeys';
 import { SYSTEM_CONSTANTS, UI_CONFIG } from '../config/constants';
 import { generateClientId } from '../services/ipc';
 import {
@@ -53,6 +54,9 @@ import {
 } from '../types/routeward';
 
 export type ExperienceMode = 'simple' | 'expert';
+
+/** Experience modes in the order of the step 3 radios. */
+const EXPERIENCE_MODE_OPTIONS: readonly ExperienceMode[] = ['simple', 'expert'];
 type GoalProfile = 'privacy' | 'work' | 'gaming';
 type WizardProxyInputMode = 'link' | 'manual';
 
@@ -147,6 +151,7 @@ export const QuickSetupWizardModal: React.FC<QuickSetupWizardModalProps> = ({
   const [draftProxyIds, setDraftProxyIds] = useState<string[]>([]);
   const [enableProtectionNow, setEnableProtectionNow] = useState(true);
   const [selectedMode, setSelectedMode] = useState<ExperienceMode>(currentMode);
+  const modeRadioCheckedIndex = EXPERIENCE_MODE_OPTIONS.indexOf(selectedMode);
   const [applying, setApplying] = useState(false);
   const [outcome, setOutcome] = useState<WizardOutcome | null>(null);
   const [finishedWithProxy, setFinishedWithProxy] = useState(false);
@@ -584,7 +589,7 @@ export const QuickSetupWizardModal: React.FC<QuickSetupWizardModalProps> = ({
                   desc: t('wizard.modal.step1_gaming_desc')
                 }
               ] as const
-            ).map((item) => {
+            ).map((item, itemIndex, items) => {
               const Icon = item.icon;
               const active = goal === item.id;
               return (
@@ -593,6 +598,15 @@ export const QuickSetupWizardModal: React.FC<QuickSetupWizardModalProps> = ({
                   type="button"
                   role="radio"
                   aria-checked={active}
+                  tabIndex={radioTabIndex(
+                    items.findIndex((candidate) => candidate.id === goal),
+                    itemIndex
+                  )}
+                  onKeyDown={(e) =>
+                    handleRadioGroupKeyDown(e, itemIndex, items.length, (next) =>
+                      setGoal(items[next].id)
+                    )
+                  }
                   onClick={() => setGoal(item.id)}
                   className={`flex w-full items-start gap-3.5 rounded-tf-md border p-3.5 text-left transition ${
                     active
@@ -968,6 +982,12 @@ export const QuickSetupWizardModal: React.FC<QuickSetupWizardModalProps> = ({
               type="button"
               role="radio"
               aria-checked={selectedMode === 'simple'}
+              tabIndex={radioTabIndex(modeRadioCheckedIndex, 0)}
+              onKeyDown={(e) =>
+                handleRadioGroupKeyDown(e, 0, EXPERIENCE_MODE_OPTIONS.length, (next) =>
+                  setSelectedMode(EXPERIENCE_MODE_OPTIONS[next])
+                )
+              }
               onClick={() => setSelectedMode('simple')}
               className={`flex w-full items-start gap-3.5 rounded-tf-md border p-4 text-left transition ${
                 selectedMode === 'simple'
@@ -993,6 +1013,12 @@ export const QuickSetupWizardModal: React.FC<QuickSetupWizardModalProps> = ({
               type="button"
               role="radio"
               aria-checked={selectedMode === 'expert'}
+              tabIndex={radioTabIndex(modeRadioCheckedIndex, 1)}
+              onKeyDown={(e) =>
+                handleRadioGroupKeyDown(e, 1, EXPERIENCE_MODE_OPTIONS.length, (next) =>
+                  setSelectedMode(EXPERIENCE_MODE_OPTIONS[next])
+                )
+              }
               onClick={() => setSelectedMode('expert')}
               className={`flex w-full items-start gap-3.5 rounded-tf-md border p-4 text-left transition ${
                 selectedMode === 'expert'

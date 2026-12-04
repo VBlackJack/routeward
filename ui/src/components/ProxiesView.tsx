@@ -464,14 +464,25 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
     setShowAddProxy(false);
   };
 
+  /** Closes the add/edit proxy modal and wipes the typed password (Cancel, Escape, backdrop). */
+  const closeAddProxyModal = () => {
+    setPassword('');
+    setShowAddProxy(false);
+  };
+
+  /** Closes the URI batch modal and wipes the typed text (Cancel, Escape, backdrop). */
+  const closeImportUriModal = () => {
+    setUriBatchText('');
+    setShowImportUri(false);
+  };
+
   const handleBatchUriSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!uriBatchText.trim()) return;
     onImportUris(
       normalizeProxyImportText(uriBatchText, UI_CONFIG.DEFAULT_LINK_PROXY_PROTOCOL)
     );
-    setUriBatchText('');
-    setShowImportUri(false);
+    closeImportUriModal();
   };
 
   const handleCreateChain = (e: React.FormEvent) => {
@@ -963,7 +974,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
       {/* Batch Import URI Modal */}
       {showImportUri && (
         <ModalContainer
-          onClose={() => setShowImportUri(false)}
+          onClose={closeImportUriModal}
           labelledBy={importTitleId}
           backdropClassName="bg-black/70 p-4"
         >
@@ -999,7 +1010,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setShowImportUri(false)}
+                onClick={closeImportUriModal}
                 className="tf-surface-alt px-4 py-1.5 text-xs text-tf-secondary"
               >
                 {t('proxies.modal.import_uri.cancel')}
@@ -1018,10 +1029,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
       {/* Add Proxy Modal */}
       {showAddProxy && (
         <ModalContainer
-          onClose={() => {
-            setPassword('');
-            setShowAddProxy(false);
-          }}
+          onClose={closeAddProxyModal}
           labelledBy={proxyTitleId}
           backdropClassName="bg-black/70 p-4"
         >
@@ -1294,7 +1302,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
             <div className="flex justify-end gap-2 pt-3">
               <button
                 type="button"
-                onClick={() => setShowAddProxy(false)}
+                onClick={closeAddProxyModal}
                 className="tf-surface-alt px-4 py-1.5 text-xs text-tf-secondary"
               >
                 {t('proxies.modal.add_proxy.cancel')}

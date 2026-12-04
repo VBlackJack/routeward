@@ -27,6 +27,10 @@ const IP_CHECK_URL = 'https://api.ipify.org?format=json';
 export const UI_CONFIG = {
   DEFAULT_LOCALE: 'fr',
   SUPPORTED_LOCALES: ['fr', 'en'] as const,
+  /** DOM id prefix of the main navigation tabs (followed by the tab id). */
+  NAV_TAB_ID_PREFIX: 'nav-tab-',
+  /** DOM id of the panel shown for the selected main navigation tab. */
+  NAV_TABPANEL_ID: 'main-tabpanel',
   RESET_BACKUP: {
     /** Zero-pad width of each date/time field in the backup stamp. */
     STAMP_FIELD_PAD_WIDTH: 2,

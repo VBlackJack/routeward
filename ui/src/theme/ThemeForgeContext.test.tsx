@@ -23,7 +23,8 @@ import { ThemeForgePalette } from '../types/routeward';
 import {
   isValidThemePalette,
   ThemeForgeProvider,
-  useThemeForge
+  useThemeForge,
+  usesBuiltInPaletteName
 } from './ThemeForgeContext';
 
 const builtIn = THEMEFORGE_CATALOG_DATA.palettes as ThemeForgePalette[];
@@ -104,6 +105,33 @@ describe('ThemeForge palette validation', () => {
     expect(
       window.localStorage.getItem(UI_CONFIG.STORAGE_KEYS.CUSTOM_PALETTES)
     ).toContain('CustomTest');
+  });
+
+  it('rejects an imported palette that reuses a built-in palette name', () => {
+    let importer: ((json: string) => boolean) | null = null;
+    const Probe: React.FC = () => {
+      importer = useThemeForge().importExternalPalette;
+      return null;
+    };
+    render(
+      <ThemeForgeProvider>
+        <Probe />
+      </ThemeForgeProvider>
+    );
+
+    const shadowing = { ...customPalette(), name: builtIn[0].name };
+    expect(usesBuiltInPaletteName(JSON.stringify(shadowing))).toBe(true);
+    expect(usesBuiltInPaletteName(JSON.stringify(customPalette()))).toBe(false);
+    expect(usesBuiltInPaletteName('not json')).toBe(false);
+
+    let accepted = true;
+    act(() => {
+      accepted = importer!(JSON.stringify(shadowing));
+    });
+    expect(accepted).toBe(false);
+    expect(
+      window.localStorage.getItem(UI_CONFIG.STORAGE_KEYS.CUSTOM_PALETTES)
+    ).toBeNull();
   });
 
   it('falls back to the default palette when a stored custom palette is invalid', () => {
