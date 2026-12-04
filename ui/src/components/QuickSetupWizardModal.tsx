@@ -523,7 +523,7 @@ export const QuickSetupWizardModal: React.FC<QuickSetupWizardModalProps> = ({
         {/* Header */}
         <div className="flex items-start justify-between border-b border-tf-border pb-4">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-tf-lg bg-tf-accent/20 text-tf-accent">
+            <div className="flex h-10 w-10 items-center justify-center rounded-tf-lg bg-tf-accent/20 text-tf-accent tf-icon-only">
               <Wand2 className="h-5 w-5" />
             </div>
             <div>
@@ -531,7 +531,7 @@ export const QuickSetupWizardModal: React.FC<QuickSetupWizardModalProps> = ({
                 <h2 id={titleId} className="text-base font-bold text-tf-primary">
                   {t('wizard.modal.title')}
                 </h2>
-                <span className="rounded bg-tf-surface-alt px-2 py-0.5 font-mono text-[10px] font-bold text-tf-accent">
+                <span className="rounded bg-tf-surface-alt px-2 py-0.5 font-mono text-[10px] font-bold text-tf-primary">
                   {t('wizard.modal.step_indicator')} {step}/{TOTAL_WIZARD_STEPS}
                 </span>
               </div>

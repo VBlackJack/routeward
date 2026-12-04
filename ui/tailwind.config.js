@@ -14,39 +14,15 @@
  * limitations under the License.
  */
 
+import { buildTfColors } from './src/theme/tfColors.ts';
+
 /** @type {import('tailwindcss').Config} */
 export default {
   content: ['./index.html', './src/**/*.{js,ts,jsx,tsx}'],
   theme: {
     extend: {
       colors: {
-        tf: {
-          bg: 'var(--tf-Background)',
-          line: 'var(--tf-CurrentLine)',
-          selection: 'var(--tf-Selection)',
-          fg: 'var(--tf-Foreground)',
-          comment: 'var(--tf-Comment)',
-          surface: 'var(--tf-Surface)',
-          'surface-alt': 'var(--tf-SurfaceAlt)',
-          accent: 'var(--tf-Accent)',
-          'accent-hover': 'var(--tf-AccentHover)',
-          'accent-pressed': 'var(--tf-AccentPressed)',
-          primary: 'var(--tf-TextPrimary)',
-          secondary: 'var(--tf-TextSecondary)',
-          border: 'var(--tf-Border)',
-          success: 'var(--tf-Success)',
-          warning: 'var(--tf-Warning)',
-          error: 'var(--tf-Error)',
-          info: 'var(--tf-Info)',
-          blue: 'var(--tf-Blue)',
-          cyan: 'var(--tf-Cyan)',
-          green: 'var(--tf-Green)',
-          orange: 'var(--tf-Orange)',
-          pink: 'var(--tf-Pink)',
-          purple: 'var(--tf-Purple)',
-          red: 'var(--tf-Red)',
-          yellow: 'var(--tf-Yellow)'
-        }
+        tf: buildTfColors()
       },
       borderRadius: {
         'tf-xs': 'var(--tf-radius-xs)',
@@ -56,6 +32,15 @@ export default {
         'tf-xl': 'var(--tf-radius-xl)'
       }
     }
+  },
+  // Opacity comes from the color functions (color-mix), so the legacy opacity utilities are off.
+  corePlugins: {
+    backgroundOpacity: false,
+    textOpacity: false,
+    borderOpacity: false,
+    ringOpacity: false,
+    divideOpacity: false,
+    placeholderOpacity: false
   },
   plugins: []
 };

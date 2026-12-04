@@ -84,6 +84,9 @@ pub struct WindowThemeAppearance {
 /// Parses `#RRGGBB` or `#AARRGGBB` CSS hex into Win32 `COLORREF` (`0x00BBGGRR`).
 pub fn parse_hex_colorref(raw: &str) -> Option<u32> {
     let clean = raw.trim().trim_start_matches('#');
+    if !clean.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
     let rgb = match clean.len() {
         6 => clean,
         8 => &clean[2..],

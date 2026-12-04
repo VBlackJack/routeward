@@ -99,7 +99,7 @@ export const ThemeForgeModal: React.FC<ThemeForgeModalProps> = ({ onClose }) => 
           {importError && (
             <div
               role="alert"
-              className="flex items-center gap-2 rounded-tf-md border border-tf-red/40 bg-tf-red/10 px-3 py-2 text-xs text-tf-red"
+              className="flex items-center gap-2 rounded-tf-md border border-tf-red/40 bg-tf-red/10 px-3 py-2 text-xs text-tf-primary"
             >
               <AlertTriangle className="h-4 w-4 shrink-0" />
               <span>{t('themeforge.modal.import_error')}</span>

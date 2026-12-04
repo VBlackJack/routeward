@@ -2156,3 +2156,234 @@ fn named_profiles_save_list_switch_and_delete() {
 
     let _ = std::fs::remove_dir_all(&temp_root);
 }
+
+fn profile_persistence_fixture(tag: &str) -> (RouteWardController, std::path::PathBuf) {
+    let temp_root = std::env::temp_dir().join(format!(
+        "routeward_{tag}_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&temp_root).expect("create temp root");
+    let temp_profile_path = temp_root
+        .join("profile.json")
+        .to_string_lossy()
+        .into_owned();
+    let mut constants = SystemConstants::load_embedded().expect("SystemConstants");
+    constants.ipc.windows_profile_path = temp_profile_path.clone();
+    constants.ipc.linux_profile_path = temp_profile_path;
+    let mut profile = ProfileConfig::load_embedded_default().expect("ProfileConfig");
+    profile.name = "Alpha".to_string();
+    profile.profile_id = "alpha".to_string();
+    let controller =
+        RouteWardController::new_with_log_dir(constants, profile, "en", temp_root.join("logs"));
+    (controller, temp_root)
+}
+
+#[test]
+fn concurrent_profile_saves_end_with_the_latest_state_on_disk() {
+    let (controller, temp_root) = profile_persistence_fixture("concurrent_saves");
+    controller
+        .save_named_profile(Some("alpha"), Some("Alpha"))
+        .expect("seed named profile");
+
+    std::thread::scope(|scope| {
+        for worker in 0..8 {
+            let ctrl = controller.clone();
+            scope.spawn(move || {
+                for step in 0..10 {
+                    ctrl.profile.write().name = format!("Alpha {worker}-{step}");
+                    ctrl.save_profile_default().expect("save");
+                }
+            });
+        }
+    });
+
+    let in_memory = controller.profile.read().name.clone();
+    let profile_path = controller
+        .constants
+        .ipc
+        .resolve_daemon_profile_path()
+        .expect("profile path");
+    let on_disk = ProfileConfig::load_from_path(&profile_path).expect("load default");
+    assert_eq!(on_disk.name, in_memory);
+    let named_path = controller
+        .constants
+        .ipc
+        .resolve_daemon_profiles_dir()
+        .expect("profiles dir")
+        .join("alpha.json");
+    let named = ProfileConfig::load_from_path(&named_path).expect("load named");
+    assert_eq!(named.name, in_memory);
+
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[test]
+fn switch_interleaved_with_saves_keeps_named_files_matching_their_slug() {
+    let (controller, temp_root) = profile_persistence_fixture("switch_saves");
+    controller
+        .save_named_profile(Some("alpha"), Some("Alpha"))
+        .expect("save alpha");
+    let mut beta = ProfileConfig::load_embedded_default().expect("ProfileConfig");
+    beta.name = "Beta".to_string();
+    beta.profile_id = "beta".to_string();
+    controller.replace_profile(beta).expect("valid profile");
+    controller
+        .save_named_profile(Some("beta"), Some("Beta"))
+        .expect("save beta");
+
+    std::thread::scope(|scope| {
+        let switcher = controller.clone();
+        scope.spawn(move || {
+            for step in 0..20 {
+                let slug = if step % 2 == 0 { "alpha" } else { "beta" };
+                switcher.switch_named_profile(slug).expect("switch");
+            }
+        });
+        for _ in 0..2 {
+            let saver = controller.clone();
+            scope.spawn(move || {
+                for _ in 0..20 {
+                    saver.save_profile_default().expect("save");
+                }
+            });
+        }
+    });
+
+    let dir = controller
+        .constants
+        .ipc
+        .resolve_daemon_profiles_dir()
+        .expect("profiles dir");
+    for slug in ["alpha", "beta"] {
+        let loaded =
+            ProfileConfig::load_from_path(dir.join(format!("{slug}.json"))).expect("load named");
+        assert_eq!(
+            loaded.profile_id, slug,
+            "named file {slug} holds another profile"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[tokio::test]
+async fn v4_and_v6_listeners_share_a_port_through_the_exclusive_bind_helpers() {
+    if std::net::TcpListener::bind("[::1]:0").is_err() {
+        return;
+    }
+    let v4_tcp = RouteWardController::bind_tcp_listener_now("127.0.0.1:0").expect("v4 tcp bind");
+    let tcp_port = v4_tcp.local_addr().expect("v4 tcp addr").port();
+    let v6_tcp = RouteWardController::bind_tcp_v6_only(Ipv6Addr::LOCALHOST, tcp_port)
+        .expect("v6 tcp bind next to the v4 listener");
+    assert_eq!(v6_tcp.local_addr().expect("v6 tcp addr").port(), tcp_port);
+
+    let v4_udp = RouteWardController::bind_udp_socket_now("127.0.0.1:0").expect("v4 udp bind");
+    let udp_port = v4_udp.local_addr().expect("v4 udp addr").port();
+    let v6_udp = RouteWardController::bind_udp_v6_only(Ipv6Addr::LOCALHOST, udp_port)
+        .expect("v6 udp bind next to the v4 socket");
+    assert_eq!(v6_udp.local_addr().expect("v6 udp addr").port(), udp_port);
+}
+
+/// Reads back whether `SO_EXCLUSIVEADDRUSE` is set on a bound UDP socket. A same-account probe
+/// bind cannot tell an exclusive socket from a plain one on Windows (both refuse an exact-address
+/// rebind, and a wildcard bind succeeds either way), so the option is read from the socket.
+#[cfg(windows)]
+fn udp_socket_is_exclusive(socket: &UdpSocket) -> bool {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{
+        getsockopt, SOCKET_ERROR, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+    };
+    let mut value: i32 = 0;
+    let mut len = std::mem::size_of::<i32>() as i32;
+    let rc = unsafe {
+        getsockopt(
+            socket.as_raw_socket() as _,
+            SOL_SOCKET,
+            SO_EXCLUSIVEADDRUSE,
+            &mut value as *mut i32 as *mut u8,
+            &mut len,
+        )
+    };
+    assert_ne!(rc, SOCKET_ERROR, "SO_EXCLUSIVEADDRUSE must be readable");
+    value != 0
+}
+
+/// Tries to bind a second IPv4 UDP socket on `ip:port` with `SO_REUSEADDR` set before `bind`, the
+/// way a hostile local process would. Returns whether the bind succeeded.
+#[cfg(windows)]
+fn udp_bind_with_reuse_addr_succeeds(ip: Ipv4Addr, port: u16) -> bool {
+    use windows_sys::Win32::Networking::WinSock::{
+        bind, closesocket, setsockopt, socket, AF_INET, INVALID_SOCKET, IN_ADDR, IN_ADDR_0,
+        IPPROTO_UDP, SOCKADDR, SOCKADDR_IN, SOCKET_ERROR, SOCK_DGRAM, SOL_SOCKET, SO_REUSEADDR,
+    };
+    // Trigger Rust std Winsock initialization before raw socket() calls.
+    let _ = std::net::UdpSocket::bind("127.0.0.1:0");
+    let raw = unsafe { socket(AF_INET as i32, SOCK_DGRAM, IPPROTO_UDP) };
+    assert_ne!(raw, INVALID_SOCKET, "raw probe socket must be created");
+    let on: i32 = 1;
+    let rc = unsafe {
+        setsockopt(
+            raw,
+            SOL_SOCKET,
+            SO_REUSEADDR,
+            &on as *const i32 as *const u8,
+            std::mem::size_of::<i32>() as i32,
+        )
+    };
+    assert_ne!(
+        rc, SOCKET_ERROR,
+        "SO_REUSEADDR must be settable on the probe"
+    );
+    let sockaddr = SOCKADDR_IN {
+        sin_family: AF_INET,
+        sin_port: port.to_be(),
+        sin_addr: IN_ADDR {
+            S_un: IN_ADDR_0 {
+                S_addr: u32::from_ne_bytes(ip.octets()),
+            },
+        },
+        sin_zero: [0; 8],
+    };
+    let rc = unsafe {
+        bind(
+            raw,
+            &sockaddr as *const SOCKADDR_IN as *const SOCKADDR,
+            std::mem::size_of::<SOCKADDR_IN>() as i32,
+        )
+    };
+    unsafe { closesocket(raw) };
+    rc != SOCKET_ERROR
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_udp_listeners_refuse_a_second_local_binder() {
+    let v4_udp = RouteWardController::bind_udp_socket_now("127.0.0.1:0").expect("v4 udp bind");
+    let v4_port = v4_udp.local_addr().expect("v4 udp addr").port();
+    assert!(
+        udp_socket_is_exclusive(&v4_udp),
+        "the daemon IPv4 UDP socket must carry SO_EXCLUSIVEADDRUSE"
+    );
+    assert!(
+        !udp_bind_with_reuse_addr_succeeds(Ipv4Addr::LOCALHOST, v4_port),
+        "a second local process must not be able to bind the daemon IPv4 UDP port, even with          SO_REUSEADDR"
+    );
+    assert!(
+        std::net::UdpSocket::bind(("127.0.0.1", v4_port)).is_err(),
+        "a second local process must not be able to bind the daemon IPv4 UDP port"
+    );
+
+    if std::net::UdpSocket::bind("[::1]:0").is_err() {
+        return;
+    }
+    let v6_udp = RouteWardController::bind_udp_v6_only(Ipv6Addr::LOCALHOST, 0).expect("v6 bind");
+    let v6_port = v6_udp.local_addr().expect("v6 udp addr").port();
+    assert!(
+        std::net::UdpSocket::bind(("::1", v6_port)).is_err(),
+        "a second local process must not be able to bind the daemon IPv6 UDP port"
+    );
+}

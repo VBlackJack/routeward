@@ -152,7 +152,7 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
       ? 'bg-tf-green/20 text-tf-green'
       : health.tone === 'warn'
         ? 'bg-tf-orange/20 text-tf-orange'
-        : 'bg-tf-red/20 text-tf-red';
+        : 'bg-tf-red/20 text-tf-primary';
 
   // The proxy changed or protection switched: earlier results describe another situation.
   useEffect(() => {
@@ -580,7 +580,7 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
                   key={idx}
                   type="button"
                   onClick={item.onClick}
-                  className="flex items-center gap-2 rounded-tf-md border border-tf-border bg-tf-surface-alt px-3 py-2 text-left text-xs font-semibold text-tf-primary transition hover:border-tf-accent hover:text-tf-accent"
+                  className="flex items-center gap-2 rounded-tf-md border border-tf-border bg-tf-surface-alt px-3 py-2 text-left text-xs font-semibold text-tf-primary transition hover:border-tf-accent"
                 >
                   <Circle className="h-4 w-4 shrink-0 text-tf-accent" />
                   <span>
@@ -631,7 +631,7 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
                   {primaryProxy.port}
                 </span>
                 {lastProxyTestStatus === 'failed' ? (
-                  <span className="rounded-tf-sm bg-tf-red/15 px-2 py-0.5 text-[11px] font-bold text-tf-red">
+                  <span className="rounded-tf-sm bg-tf-red/15 px-2 py-0.5 text-[11px] font-bold text-tf-primary">
                     {t('dashboard.simple.proxy_status_failed')}
                   </span>
                 ) : primaryProxy.lastLatencyMs !== null ? (
@@ -831,7 +831,7 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
         <button
           type="button"
           onClick={onOpenWizard}
-          className="tf-surface-alt flex items-center gap-2 px-4 py-2 text-xs font-medium text-tf-accent hover:border-tf-accent"
+          className="tf-surface-alt flex items-center gap-2 px-4 py-2 text-xs font-medium text-tf-primary hover:border-tf-accent"
         >
           {t('dashboard.health_banner.quick_wizard_cta')}
         </button>

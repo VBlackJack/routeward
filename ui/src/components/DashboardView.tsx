@@ -54,7 +54,7 @@ import { BlockedShortcut } from './BlockedShortcut';
 
 export type DashboardUseCaseId = UseCaseId;
 
-interface DashboardViewProps {
+export interface DashboardViewProps {
   telemetry: TelemetrySnapshot;
   diagnostics: SystemDiagnostics;
   dnsCount: number;
@@ -171,7 +171,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       ? 'bg-tf-green/20 text-tf-green'
       : health.tone === 'warn'
         ? 'bg-tf-orange/20 text-tf-orange'
-        : 'bg-tf-red/20 text-tf-red';
+        : 'bg-tf-red/20 text-tf-primary';
 
   const totalActions =
     telemetry.proxiedCount + telemetry.directCount + telemetry.blockedCount || 1;

@@ -161,8 +161,8 @@ fn apply_window_theme(window: &Window, appearance: WindowThemeAppearance) {
 const SESSION_END_SUBCLASS_ID: usize = 1;
 
 /// Window subclass procedure: when Windows confirms the session is ending (logoff or shutdown),
-/// gives the proxy settings back before the process is terminated. The event loop never sees
-/// `WM_ENDSESSION`, so the usual exit path is not reached in that case.
+/// applies the same keep or restore decision as a normal exit before the process is terminated.
+/// The event loop never sees `WM_ENDSESSION`, so the usual exit path is not reached in that case.
 #[cfg(target_os = "windows")]
 unsafe extern "system" fn session_end_subclass_proc(
     hwnd: windows_sys::Win32::Foundation::HWND,
@@ -173,14 +173,17 @@ unsafe extern "system" fn session_end_subclass_proc(
     bridge_ptr: usize,
 ) -> windows_sys::Win32::Foundation::LRESULT {
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{WM_ENDSESSION, WM_NCDESTROY};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        ENDSESSION_LOGOFF, WM_ENDSESSION, WM_NCDESTROY,
+    };
 
     // A non-zero wParam means the session really ends (zero: the end was cancelled).
     if msg == WM_ENDSESSION && wparam != 0 {
         // SAFETY: `bridge_ptr` comes from `Arc::into_raw` in `restore_settings_on_session_end`
         // and that reference is intentionally never released, so it is valid for the whole run.
         let bridge = unsafe { &*(bridge_ptr as *const DesktopCommandBridge) };
-        bridge.restore_system_settings_on_exit();
+        let logoff = (lparam as u32) & ENDSESSION_LOGOFF != 0;
+        bridge.restore_system_settings_on_session_end(logoff);
     }
     if msg == WM_NCDESTROY {
         // The window is going away: detach the hook as the documentation asks. The bridge

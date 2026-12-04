@@ -82,14 +82,15 @@ import {
   ShieldMix,
   SHIELD_SETTING_LABEL_KEYS
 } from './services/protectionPresets';
+import { DashboardUseCaseId } from './components/DashboardView';
 import {
-  DashboardUseCaseId,
-  DashboardView
-} from './components/DashboardView';
-import { ConnectionsView } from './components/ConnectionsView';
+  LiveConnectionsView,
+  LiveDashboardView,
+  LiveSettingsView,
+  LiveTroubleshootModal
+} from './components/LiveViews';
 import { ProxiesView } from './components/ProxiesView';
 import { RulesView } from './components/RulesView';
-import { SettingsView } from './components/SettingsView';
 import {
   CommandPaletteModal,
   NavTabId
@@ -123,11 +124,6 @@ const GlossaryModal = lazy(() =>
     default: m.GlossaryModal
   }))
 );
-const TroubleshootModal = lazy(() =>
-  import('./components/TroubleshootModal').then((m) => ({
-    default: m.TroubleshootModal
-  }))
-);
 const DiagnosticExportModal = lazy(() =>
   import('./components/DiagnosticExportModal').then((m) => ({
     default: m.DiagnosticExportModal
@@ -138,12 +134,11 @@ import { canStartDaemonFromUi } from './services/platform';
 import { safeStorageGet, safeStorageSet } from './services/storage';
 import { useBlockedSummary } from './services/useBlockedSummary';
 import {
-  useRouteWardConnections,
+  useRouteWardBlockedCount,
   useRouteWardDiagnostics,
-  useRouteWardFakeIps,
-  useRouteWardLogs,
+  useRouteWardFakeIpCount,
   useRouteWardProfile,
-  useRouteWardTelemetry
+  useRouteWardRecentKillSwitchFailure
 } from './services/useRouteWardState';
 
 interface PendingConfirm {
@@ -220,10 +215,10 @@ export const App: React.FC = () => {
 
   const profile = useRouteWardProfile();
   const diagnostics = useRouteWardDiagnostics();
-  const telemetry = useRouteWardTelemetry();
-  const connections = useRouteWardConnections();
-  const fakeIps = useRouteWardFakeIps();
-  const logs = useRouteWardLogs();
+  // Only derived scalars live here; the live slices are read by the views that show them.
+  const blockedCount = useRouteWardBlockedCount();
+  const fakeIpCount = useRouteWardFakeIpCount();
+  const recentKillSwitchFailure = useRouteWardRecentKillSwitchFailure();
 
   const tabRefs = useRef<Partial<Record<NavTabId, HTMLButtonElement | null>>>({});
 
@@ -268,17 +263,8 @@ export const App: React.FC = () => {
           onAction: action?.onAction
         }
       ]);
-      // Error toasts stay until dismissed (WCAG 2.2.1); other toasts auto-dismiss.
-      if (severity !== 'error') {
-        const duration = action
-          ? UI_CONFIG.TOAST_UNDO_DURATION_MS
-          : UI_CONFIG.TOAST_DURATION_MS;
-        window.setTimeout(() => {
-          dismissToast(id);
-        }, duration);
-      }
     },
-    [dismissToast]
+    []
   );
 
   /** Builds the user-facing message of a failed call: translated errorKey, else detail, else fallback. */
@@ -697,24 +683,49 @@ export const App: React.FC = () => {
   };
 
   const handleResetToDefaults = async () => {
+    if (!diagnostics.daemonConnected) {
+      pushToast(t('app.toast.profile.reset_offline'), 'error');
+      return;
+    }
+    const now = new Date();
+    const pad = (value: number) =>
+      String(value).padStart(UI_CONFIG.RESET_BACKUP.STAMP_FIELD_PAD_WIDTH, '0');
+    const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+    const baseName = t('app.toast.profile.reset_backup_name', { stamp });
+    let takenNames = new Set<string>();
     try {
-      const now = new Date();
-      const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-      if (diagnostics.daemonConnected) {
-        try {
-          await routewardClient.saveNamedProfile(undefined, `Backup ${stamp}`);
-        } catch {
-          // Best-effort backup before resetting defaults.
-        }
-      }
+      const existingProfiles = await routewardClient.listNamedProfiles();
+      takenNames = new Set(existingProfiles.map((p) => p.name.trim().toLowerCase()));
+    } catch (err) {
+      console.warn('RouteWard profile list before reset failed', err);
+    }
+    let backupName = baseName;
+    for (
+      let suffix = UI_CONFIG.RESET_BACKUP.FIRST_COLLISION_SUFFIX;
+      takenNames.has(backupName.toLowerCase()) &&
+      suffix <= UI_CONFIG.RESET_BACKUP.MAX_COLLISION_SUFFIX;
+      suffix += 1
+    ) {
+      backupName = `${baseName} ${suffix}`;
+    }
+    // The backup must succeed before anything is overwritten.
+    try {
+      await routewardClient.saveNamedProfile(undefined, backupName);
+    } catch (err) {
+      console.warn('RouteWard backup before reset failed', err);
+      pushToast(t('app.toast.profile.reset_backup_failed'), 'error');
+      return;
+    }
+    try {
       await routewardClient.importProfileJson(
         JSON.stringify(DEFAULT_PROFILE_DATA)
       );
-      if (diagnostics.daemonConnected) {
-        const list = await routewardClient.listNamedProfiles();
-        setNamedProfiles(list);
-      }
-      pushToast(t('app.toast.profile.reset_done'), 'success');
+      const list = await routewardClient.listNamedProfiles();
+      setNamedProfiles(list);
+      pushToast(
+        t('app.toast.profile.reset_done', { name: backupName }),
+        'success'
+      );
     } catch (err) {
       pushErrorToast(err, 'app.toast.profile.error');
     }
@@ -1407,12 +1418,6 @@ export const App: React.FC = () => {
     setProxyOutageDetected(false);
     setOutageDismissedForKey(null);
   }, [primaryProxyId]);
-  const recentKillSwitchFailure = connections.find(
-    (c) =>
-      c.status === 'blocked' &&
-      Boolean(c.errorDetail) &&
-      /kill-?switch|upstream|proxy|timeout|unreachable/i.test(c.errorDetail || '')
-  );
   const outageKey =
     proxyOutageDetected && activePrimaryProxy
       ? `probe:${activePrimaryProxy.id}`
@@ -1441,7 +1446,7 @@ export const App: React.FC = () => {
       ? 'bg-tf-green/15 text-tf-green border-tf-green/40'
       : health.tone === 'warn'
         ? 'bg-tf-orange/15 text-tf-orange border-tf-orange/40'
-        : 'bg-tf-red/15 text-tf-red border-tf-red/40';
+        : 'bg-tf-red/15 text-tf-primary border-tf-red/40';
   const statusDotClass =
     health.tone === 'ok'
       ? 'bg-tf-green'
@@ -1560,7 +1565,7 @@ export const App: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowWizardModal(true)}
-              className="tf-surface-alt flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-tf-accent hover:border-tf-accent"
+              className="tf-surface-alt flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-tf-primary hover:border-tf-accent"
             >
               <Wand2 className="h-3.5 w-3.5" />
               <span>{t('app.help.wizard_button')}</span>
@@ -1625,7 +1630,7 @@ export const App: React.FC = () => {
               </div>
             </div>
             <div className="flex shrink-0 flex-wrap items-center gap-2">
-              <span className="rounded bg-tf-red/20 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-tf-red">
+              <span className="rounded bg-tf-red/20 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-tf-primary">
                 {t('app.daemon_banner.reconnecting_badge')}
               </span>
               {canStartDaemonFromUi(diagnostics.osName) && (
@@ -1858,10 +1863,8 @@ export const App: React.FC = () => {
       {/* Main Content */}
       <main className="mx-auto w-full max-w-7xl flex-1 p-6">
         {activeTab === 'home' && (
-          <DashboardView
-            telemetry={telemetry}
+          <LiveDashboardView
             diagnostics={diagnostics}
-            dnsCount={fakeIps.length}
             securityPolicy={securityPolicy}
             experienceMode={experienceMode}
             proxies={profile.proxies}
@@ -2077,7 +2080,7 @@ export const App: React.FC = () => {
           <ActivitySubtabs
             value={activitySubtab}
             onChange={setActivitySubtab}
-            blockedCount={telemetry.blockedCount}
+            blockedCount={blockedCount}
           />
         )}
 
@@ -2108,8 +2111,7 @@ export const App: React.FC = () => {
         )}
 
         {activeTab === 'activity' && activitySubtab === 'connections' && (
-          <ConnectionsView
-            connections={connections}
+          <LiveConnectionsView
             proxies={profile.proxies}
             chains={profile.chains}
             rules={profile.rules}
@@ -2167,13 +2169,11 @@ export const App: React.FC = () => {
         )}
 
         {activeTab === 'settings' && (
-          <SettingsView
+          <LiveSettingsView
             diagnostics={diagnostics}
             securityPolicy={securityPolicy}
             experienceMode={experienceMode}
             systemProxyEnabled={systemProxyEnabled}
-            fakeIps={fakeIps}
-            logs={logs}
             activePaletteDisplayName={activePalette.displayName}
             activeAccent={activeAccent}
             language={i18n.language.startsWith('fr') ? 'fr' : 'en'}
@@ -2259,7 +2259,7 @@ export const App: React.FC = () => {
             <span className="font-mono">
               {t('app.statusbar.dns.label')}:{' '}
               <strong className="text-tf-cyan">
-                {diagnostics.fakeIpCidr} ({fakeIps.length})
+                {diagnostics.fakeIpCidr} ({fakeIpCount})
               </strong>
             </span>
             <span
@@ -2302,8 +2302,7 @@ export const App: React.FC = () => {
       )}
 
       {showTroubleshootModal && (
-        <TroubleshootModal
-          connections={connections}
+        <LiveTroubleshootModal
           health={health}
           onTestProxy={() => {
             if (activePrimaryProxy) {

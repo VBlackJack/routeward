@@ -68,6 +68,7 @@ Application icons and brand vectors live in [`assets/branding/`](assets/branding
 ```powershell
 # Build the frontend bundle first
 Set-Location ui
+npm ci
 npm run build
 Set-Location ..
 

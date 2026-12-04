@@ -160,6 +160,56 @@ fn run_blocking_section<R>(f: impl FnOnce() -> R) -> R {
     }
 }
 
+/// Normalizes an optional SNI for comparison: trimmed, ASCII-lowercased, empty treated as absent.
+fn normalized_sni(sni: Option<&str>) -> Option<String> {
+    sni.map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+}
+
+/// The server name actually presented in the TLS handshake: the normalized explicit SNI, else
+/// the normalized host, and none when TLS is off. Comparing this (not the raw field) keeps an
+/// absent SNI and an SNI equal to the host equivalent, while any real change still differs.
+fn effective_sni(node: &ProxyNode) -> Option<String> {
+    if !node.tls {
+        return None;
+    }
+    normalized_sni(node.sni.as_deref()).or_else(|| normalized_sni(Some(node.host.as_str())))
+}
+
+/// True when `incoming` still targets the same endpoint and identity as `existing`, so a stored
+/// password may be reused: same host (trimmed, case-insensitive), port, protocol, TLS flags, SNI
+/// and username (trimmed). Any change could redirect the credentials to a different server.
+fn same_credential_endpoint(existing: &ProxyNode, incoming: &ProxyNode) -> bool {
+    let username = |n: &ProxyNode| n.auth.as_ref().map(|a| a.username.trim().to_string());
+    existing.id == incoming.id
+        && existing
+            .host
+            .trim()
+            .eq_ignore_ascii_case(incoming.host.trim())
+        && existing.port == incoming.port
+        && existing.protocol == incoming.protocol
+        && existing.tls == incoming.tls
+        && existing.tls_skip_verify == incoming.tls_skip_verify
+        && effective_sni(existing) == effective_sni(incoming)
+        && username(existing) == username(incoming)
+}
+
+/// Fills a missing incoming password from the stored one, only when the endpoint and identity
+/// are unchanged (see [`same_credential_endpoint`]); otherwise the node ends up without a stored
+/// password. Always recomputes `has_password` from the real stored value.
+pub(crate) fn carry_over_stored_password(existing: &ProxyNode, incoming: &mut ProxyNode) {
+    let same_endpoint = same_credential_endpoint(existing, incoming);
+    let Some(incoming_creds) = incoming.auth.as_mut() else {
+        return;
+    };
+    if incoming_creds.password.is_none() && same_endpoint {
+        if let Some(existing_creds) = existing.auth.as_ref() {
+            incoming_creds.password = existing_creds.password.clone();
+        }
+    }
+    incoming_creds.has_password = incoming_creds.has_stored_password();
+}
+
 impl RouteWardController {
     pub fn new(constants: SystemConstants, profile: ProfileConfig, locale: &str) -> Self {
         let log_dir = constants.telemetry.resolve_process_log_dir();
@@ -250,6 +300,7 @@ impl RouteWardController {
             interceptor_backend,
             running: Arc::new(AtomicBool::new(false)),
             engine_lifecycle: Arc::new(parking_lot::Mutex::new(())),
+            profile_save_lock: Arc::new(parking_lot::Mutex::new(())),
             engine_runtime: Arc::new(parking_lot::Mutex::new(None)),
             protection: Arc::new(super::protection::ProtectionRuntime::new(None)),
             proxy_health: Arc::new(RwLock::new(std::collections::HashMap::new())),
@@ -272,17 +323,95 @@ impl RouteWardController {
     }
 
     /// Binds a TCP listener synchronously (so a failure is reported before anything is spawned).
-    fn bind_tcp_listener_now(addr: &str) -> std::io::Result<TcpListener> {
+    pub(super) fn bind_tcp_listener_now(addr: &str) -> std::io::Result<TcpListener> {
         let std_listener = std::net::TcpListener::bind(addr)?;
         std_listener.set_nonblocking(true)?;
         TcpListener::from_std(std_listener)
     }
 
     /// Binds a UDP socket synchronously (so a failure is reported before anything is spawned).
-    fn bind_udp_socket_now(addr: &str) -> std::io::Result<UdpSocket> {
+    ///
+    /// On Windows the socket is created through the raw Winsock API so `SO_EXCLUSIVEADDRUSE` is set
+    /// before `bind`: no other local process can then bind the same UDP port and receive the
+    /// redirected queries. Elsewhere the standard library binding is used (it never sets
+    /// `SO_REUSEADDR` on UDP sockets).
+    pub(super) fn bind_udp_socket_now(addr: &str) -> std::io::Result<UdpSocket> {
+        #[cfg(windows)]
+        {
+            if let Ok(SocketAddr::V4(v4)) = addr.parse::<SocketAddr>() {
+                return Self::bind_udp_v4_exclusive(v4);
+            }
+        }
         let std_socket = std::net::UdpSocket::bind(addr)?;
         std_socket.set_nonblocking(true)?;
         UdpSocket::from_std(std_socket)
+    }
+
+    /// Binds an IPv4 UDP socket with `SO_EXCLUSIVEADDRUSE` set before `bind` (Windows only).
+    #[cfg(windows)]
+    pub(super) fn bind_udp_v4_exclusive(
+        addr: std::net::SocketAddrV4,
+    ) -> std::io::Result<UdpSocket> {
+        use std::os::windows::io::{AsRawSocket, FromRawSocket};
+        use windows_sys::Win32::Networking::WinSock::{
+            bind, socket, AF_INET, INVALID_SOCKET, IN_ADDR, IN_ADDR_0, IPPROTO_UDP, SOCKADDR,
+            SOCKADDR_IN, SOCKET_ERROR, SOCK_DGRAM,
+        };
+        // Trigger Rust std Winsock initialization before raw socket() calls.
+        let _ = tokio::net::TcpSocket::new_v4();
+        let raw = unsafe { socket(AF_INET as i32, SOCK_DGRAM, IPPROTO_UDP) };
+        if raw == INVALID_SOCKET {
+            return Err(std::io::Error::last_os_error());
+        }
+        let std_sock = unsafe { std::net::UdpSocket::from_raw_socket(raw as _) };
+        let raw_handle = std_sock.as_raw_socket() as _;
+        Self::set_exclusive_addr_use(raw_handle)?;
+        let sockaddr = SOCKADDR_IN {
+            sin_family: AF_INET,
+            sin_port: addr.port().to_be(),
+            sin_addr: IN_ADDR {
+                S_un: IN_ADDR_0 {
+                    S_addr: u32::from_ne_bytes(addr.ip().octets()),
+                },
+            },
+            sin_zero: [0; 8],
+        };
+        let rc = unsafe {
+            bind(
+                raw_handle,
+                &sockaddr as *const SOCKADDR_IN as *const SOCKADDR,
+                std::mem::size_of::<SOCKADDR_IN>() as i32,
+            )
+        };
+        if rc == SOCKET_ERROR {
+            return Err(std::io::Error::last_os_error());
+        }
+        std_sock.set_nonblocking(true)?;
+        UdpSocket::from_std(std_sock)
+    }
+
+    /// Sets `SO_EXCLUSIVEADDRUSE` on a raw Winsock socket (must run before `bind`).
+    #[cfg(windows)]
+    fn set_exclusive_addr_use(
+        raw_handle: windows_sys::Win32::Networking::WinSock::SOCKET,
+    ) -> std::io::Result<()> {
+        use windows_sys::Win32::Networking::WinSock::{
+            setsockopt, SOCKET_ERROR, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+        };
+        let on: i32 = 1;
+        let rc = unsafe {
+            setsockopt(
+                raw_handle,
+                SOL_SOCKET,
+                SO_EXCLUSIVEADDRUSE,
+                &on as *const i32 as *const u8,
+                std::mem::size_of::<i32>() as i32,
+            )
+        };
+        if rc == SOCKET_ERROR {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
     }
 
     /// Logs a listener bind failure at error level and converts it into the startup error.
@@ -858,6 +987,9 @@ impl RouteWardController {
 
     pub(super) fn bind_tcp_v6_only(ip: Ipv6Addr, port: u16) -> std::io::Result<TcpListener> {
         let sock = tokio::net::TcpSocket::new_v6()?;
+        // Windows: SO_REUSEADDR would let another local process share the port; the default
+        // exclusive-per-user semantics apply instead. Elsewhere it only eases quick restarts.
+        #[cfg(not(windows))]
         sock.set_reuseaddr(true)?;
         Self::set_ipv6_only_tcp(&sock)?;
         sock.bind(SocketAddr::V6(SocketAddrV6::new(ip, port, 0, 0)))?;
@@ -875,14 +1007,9 @@ impl RouteWardController {
             }
             let std_sock = unsafe { std::net::UdpSocket::from_raw_fd(fd) };
             let on: libc::c_int = 1;
+            // No SO_REUSEADDR on UDP: it would let an unprivileged local user bind the same
+            // port and receive redirected DNS datagrams.
             unsafe {
-                let _ = libc::setsockopt(
-                    fd,
-                    libc::SOL_SOCKET,
-                    libc::SO_REUSEADDR,
-                    &on as *const libc::c_int as *const libc::c_void,
-                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-                );
                 if libc::setsockopt(
                     fd,
                     libc::IPPROTO_IPV6,
@@ -920,7 +1047,7 @@ impl RouteWardController {
             use windows_sys::Win32::Networking::WinSock::{
                 bind, setsockopt, socket, AF_INET6, IN6_ADDR, IN6_ADDR_0, INVALID_SOCKET,
                 IPPROTO_IPV6, IPPROTO_UDP, IPV6_V6ONLY, SOCKADDR, SOCKADDR_IN6, SOCKADDR_IN6_0,
-                SOCKET_ERROR, SOCK_DGRAM, SOL_SOCKET, SO_REUSEADDR,
+                SOCKET_ERROR, SOCK_DGRAM,
             };
             // Trigger Rust std Winsock initialization before raw socket() calls.
             let _ = tokio::net::TcpSocket::new_v6();
@@ -931,14 +1058,8 @@ impl RouteWardController {
             let std_sock = unsafe { std::net::UdpSocket::from_raw_socket(raw as _) };
             let on: i32 = 1;
             let raw_handle = std_sock.as_raw_socket() as _;
+            Self::set_exclusive_addr_use(raw_handle)?;
             unsafe {
-                let _ = setsockopt(
-                    raw_handle,
-                    SOL_SOCKET,
-                    SO_REUSEADDR,
-                    &on as *const i32 as *const u8,
-                    std::mem::size_of::<i32>() as i32,
-                );
                 let rc = setsockopt(
                     raw_handle,
                     IPPROTO_IPV6,
@@ -2168,14 +2289,7 @@ impl RouteWardController {
         {
             let mut prof = self.profile.write();
             if let Some(existing) = prof.proxies.iter_mut().find(|p| p.id == node.id) {
-                if let Some(ref mut incoming_creds) = node.auth {
-                    if incoming_creds.password.is_none() {
-                        if let Some(ref existing_creds) = existing.auth {
-                            incoming_creds.password = existing_creds.password.clone();
-                        }
-                    }
-                    incoming_creds.has_password = incoming_creds.has_stored_password();
-                }
+                carry_over_stored_password(existing, &mut node);
                 *existing = node;
             } else {
                 if let Some(ref mut incoming_creds) = node.auth {
@@ -2341,17 +2455,13 @@ impl RouteWardController {
         let (security_changed, dns_changed, proxies_changed) = {
             let mut prof = self.profile.write();
             for incoming_node in &mut new_profile.proxies {
-                if let Some(ref mut incoming_creds) = incoming_node.auth {
-                    if incoming_creds.password.is_none() {
-                        if let Some(existing_node) =
-                            prof.proxies.iter().find(|p| p.id == incoming_node.id)
-                        {
-                            if let Some(ref existing_creds) = existing_node.auth {
-                                incoming_creds.password = existing_creds.password.clone();
-                            }
+                match prof.proxies.iter().find(|p| p.id == incoming_node.id) {
+                    Some(existing_node) => carry_over_stored_password(existing_node, incoming_node),
+                    None => {
+                        if let Some(ref mut incoming_creds) = incoming_node.auth {
+                            incoming_creds.has_password = incoming_creds.has_stored_password();
                         }
                     }
-                    incoming_creds.has_password = incoming_creds.has_stored_password();
                 }
             }
             let sec_diff = prof.security_policy != new_profile.security_policy;
@@ -2450,29 +2560,55 @@ impl RouteWardController {
 
     /// Atomically saves the active profile to `path`.
     pub fn save_profile_to_path(&self, path: impl AsRef<std::path::Path>) -> RouteWardResult<()> {
-        let target = path.as_ref();
+        let guard = self.profile_save_lock.lock();
+        let snapshot = self.profile.read().clone();
+        self.save_profile_to_path_locked(&guard, &snapshot, path.as_ref())
+    }
+
+    /// Writes `snapshot` to `path`; the caller holds the profile save mutex.
+    pub(super) fn save_profile_to_path_locked(
+        &self,
+        _guard: &parking_lot::MutexGuard<'_, ()>,
+        snapshot: &ProfileConfig,
+        target: &std::path::Path,
+    ) -> RouteWardResult<()> {
         Self::reject_if_symlink(target)?;
-        let prof = self.profile.read().clone();
-        prof.save_to_path(target)?;
+        snapshot.save_to_path(target)?;
         Self::apply_and_verify_secure_file_if_elevated(target)?;
         self.telemetry.push_log(
             LogLevel::Info,
             COMPONENT_ENGINE,
-            format!("Saved profile \"{}\" to {}", prof.name, target.display()),
+            format!(
+                "Saved profile \"{}\" to {}",
+                snapshot.name,
+                target.display()
+            ),
         );
         Ok(())
     }
 
     /// Atomically saves the active profile to the daemon's fixed system profile path.
     pub fn save_profile_default(&self) -> RouteWardResult<()> {
+        let guard = self.profile_save_lock.lock();
+        let snapshot = self.profile.read().clone();
+        self.save_profile_default_locked(&guard, &snapshot)
+    }
+
+    /// Saves one `snapshot` to the system profile path and to its named-profile file (when it
+    /// exists); the caller holds the profile save mutex. The same snapshot drives the content
+    /// and the named-profile slug, so a concurrent switch cannot cross the two.
+    pub(super) fn save_profile_default_locked(
+        &self,
+        guard: &parking_lot::MutexGuard<'_, ()>,
+        snapshot: &ProfileConfig,
+    ) -> RouteWardResult<()> {
         let profile_path = self.constants.ipc.resolve_daemon_profile_path()?;
-        self.save_profile_to_path(&profile_path)?;
+        self.save_profile_to_path_locked(guard, snapshot, &profile_path)?;
         if let Ok(dir) = self.constants.ipc.resolve_daemon_profiles_dir() {
-            let active_id = self.profile.read().profile_id.clone();
-            if is_valid_profile_slug(&active_id) {
-                let named_path = dir.join(format!("{active_id}.json"));
+            if is_valid_profile_slug(&snapshot.profile_id) {
+                let named_path = dir.join(format!("{}.json", snapshot.profile_id));
                 if named_path.exists() {
-                    self.save_profile_to_path(&named_path)?;
+                    self.save_profile_to_path_locked(guard, snapshot, &named_path)?;
                 }
             }
         }
@@ -2904,6 +3040,47 @@ mod tests {
         assert_relay_port_bindable(&constants).await;
     }
 
+    /// A SOCKS version the relay does not speak: the relay drops the connection on reading it.
+    const INVALID_SOCKS_VERSION: u8 = 0x04;
+
+    /// Restarting right after the relay itself closed an accepted connection must not hit an
+    /// address-in-use error: the closing side enters TIME_WAIT, which `SO_REUSEADDR` on Unix and
+    /// the exclusive bind on Windows must not turn into a bind failure.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn engine_restarts_on_the_same_fixed_ports_after_the_relay_closed_a_connection() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let constants = fixed_port_constants();
+        let relay_addr = format!(
+            "{}:{}",
+            constants.network.local_bind_host, constants.network.default_relay_tcp_port
+        );
+        let controller = RouteWardController::new(constants.clone(), test_profile(), "en");
+        start_engine_when_ports_release(&controller).await;
+
+        let mut client = tokio::net::TcpStream::connect(&relay_addr)
+            .await
+            .expect("connect to relay");
+        client
+            .write_all(&[INVALID_SOCKS_VERSION, 0x01])
+            .await
+            .expect("send the invalid greeting");
+        // EOF proves the relay side closed first (its socket is the one left in TIME_WAIT).
+        let mut rest = Vec::new();
+        tokio::time::timeout(ENGINE_SHUTDOWN_JOIN_TIMEOUT, client.read_to_end(&mut rest))
+            .await
+            .expect("relay must close the connection")
+            .expect("read until the relay closes");
+        assert!(rest.is_empty());
+        drop(client);
+
+        controller.stop_engine();
+        assert!(!controller.is_running());
+        start_engine_when_ports_release(&controller).await;
+        assert!(controller.is_running());
+        controller.stop_engine();
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_start_and_stop_never_leave_listeners_bound() {
         let constants = fixed_port_constants();
@@ -3097,5 +3274,155 @@ mod tests {
         controller.dns_server_tracker.configure(&[], &[]);
         controller.refresh_dns_server_tracker();
         assert!(controller.dns_server_tracker.is_empty());
+    }
+
+    fn credentialed_node(id: &str) -> ProxyNode {
+        ProxyNode {
+            id: id.to_string(),
+            name: id.to_string(),
+            protocol: crate::config::ProxyProtocol::Http,
+            host: "proxy.example.com".to_string(),
+            port: 8080,
+            auth: Some(crate::config::ProxyCredentials::new("alice", "s3cret")),
+            udp_enabled: false,
+            tls: false,
+            tls_skip_verify: false,
+            sni: None,
+            enabled: true,
+            last_latency_ms: None,
+            exit_ip: None,
+        }
+    }
+
+    /// Incoming copy of `node` as a client sends it: same identity, no password.
+    fn passwordless_edit(node: &ProxyNode) -> ProxyNode {
+        let mut edit = node.clone();
+        if let Some(auth) = edit.auth.as_mut() {
+            auth.password = None;
+            auth.has_password = false;
+        }
+        edit
+    }
+
+    fn stored_password(controller: &RouteWardController, id: &str) -> Option<String> {
+        controller
+            .profile
+            .read()
+            .proxies
+            .iter()
+            .find(|p| p.id == id)
+            .and_then(|p| p.auth.as_ref())
+            .and_then(|a| a.password.clone())
+    }
+
+    fn controller_with_stored_proxy(node: &ProxyNode) -> RouteWardController {
+        let mut profile = test_profile();
+        profile.proxies = vec![node.clone()];
+        RouteWardController::new(test_constants(), profile, "en")
+    }
+
+    #[test]
+    fn upsert_proxy_keeps_the_stored_password_for_an_unchanged_endpoint() {
+        let stored = credentialed_node("p1");
+        let controller = controller_with_stored_proxy(&stored);
+
+        let mut edit = passwordless_edit(&stored);
+        edit.name = "renamed".to_string();
+        edit.host = " PROXY.example.com ".to_string();
+        controller.upsert_proxy(edit);
+
+        assert_eq!(
+            stored_password(&controller, "p1").as_deref(),
+            Some("s3cret")
+        );
+        let prof = controller.profile.read();
+        assert!(prof.proxies[0].auth.as_ref().expect("auth").has_password);
+    }
+
+    #[test]
+    fn upsert_proxy_drops_the_stored_password_when_the_endpoint_changes() {
+        let stored = credentialed_node("p1");
+        type Mutation = Box<dyn Fn(&mut ProxyNode)>;
+        let variants: Vec<(&str, Mutation)> = vec![
+            ("host", Box::new(|n| n.host = "attacker.example.net".into())),
+            ("port", Box::new(|n| n.port = 9999)),
+            (
+                "protocol",
+                Box::new(|n| n.protocol = crate::config::ProxyProtocol::Socks5),
+            ),
+            ("tls", Box::new(|n| n.tls = true)),
+            ("skip_verify", Box::new(|n| n.tls_skip_verify = true)),
+            (
+                "username",
+                Box::new(|n| n.auth.as_mut().expect("auth").username = "bob".into()),
+            ),
+        ];
+        for (label, mutate) in variants {
+            let controller = controller_with_stored_proxy(&stored);
+            let mut edit = passwordless_edit(&stored);
+            mutate(&mut edit);
+            controller.upsert_proxy(edit);
+
+            assert_eq!(stored_password(&controller, "p1"), None, "{label}");
+            let prof = controller.profile.read();
+            assert!(
+                !prof.proxies[0].auth.as_ref().expect("auth").has_password,
+                "{label}"
+            );
+        }
+    }
+
+    /// The SNI only matters when TLS is on, so these cases store a TLS node.
+    #[test]
+    fn upsert_proxy_drops_the_stored_password_when_the_effective_sni_changes() {
+        let mut stored = credentialed_node("p1");
+        stored.tls = true;
+        stored.sni = Some("proxy.example.com".to_string());
+        let controller = controller_with_stored_proxy(&stored);
+
+        let mut edit = passwordless_edit(&stored);
+        edit.sni = Some("other.example.net".to_string());
+        controller.upsert_proxy(edit);
+
+        assert_eq!(stored_password(&controller, "p1"), None);
+    }
+
+    #[test]
+    fn upsert_proxy_keeps_the_stored_password_when_sni_is_made_explicit_as_the_host() {
+        let mut stored = credentialed_node("p1");
+        stored.tls = true;
+        stored.sni = None;
+        let controller = controller_with_stored_proxy(&stored);
+
+        let mut edit = passwordless_edit(&stored);
+        edit.sni = Some(" PROXY.example.com ".to_string());
+        controller.upsert_proxy(edit);
+
+        assert_eq!(
+            stored_password(&controller, "p1").as_deref(),
+            Some("s3cret")
+        );
+    }
+
+    #[test]
+    fn replace_profile_applies_the_same_password_carry_over_rule() {
+        let stored = credentialed_node("p1");
+
+        let controller = controller_with_stored_proxy(&stored);
+        let mut kept = test_profile();
+        kept.proxies = vec![passwordless_edit(&stored)];
+        controller.replace_profile(kept).expect("replace");
+        assert_eq!(
+            stored_password(&controller, "p1").as_deref(),
+            Some("s3cret")
+        );
+
+        let controller = controller_with_stored_proxy(&stored);
+        let mut repointed = passwordless_edit(&stored);
+        repointed.host = "attacker.example.net".to_string();
+        let mut dropped = test_profile();
+        dropped.proxies = vec![repointed];
+        controller.replace_profile(dropped).expect("replace");
+        assert_eq!(stored_password(&controller, "p1"), None);
     }
 }
