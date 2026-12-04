@@ -853,6 +853,11 @@ async fn theme_route_parses_hex_colors_and_dispatches_window_theme_command() {
     assert_eq!(parse_hex_colorref("#282A36"), Some(0x00362A28));
     assert_eq!(parse_hex_colorref("#FF112233"), Some(0x00332211));
     assert_eq!(parse_hex_colorref("not-hex"), None);
+    // Non-ASCII or non-hex input must give None, never panic on a byte-index slice.
+    assert_eq!(parse_hex_colorref("#12345\u{e9}"), None);
+    assert_eq!(parse_hex_colorref("#\u{20ac}\u{20ac}"), None);
+    assert_eq!(parse_hex_colorref("#\u{e9}12345"), None);
+    assert_eq!(parse_hex_colorref("#+12345"), None);
 
     let parchment = resolve_palette_window_appearance("Parchment");
     assert!(parchment.is_light);
@@ -1577,6 +1582,41 @@ fn exit_stops_the_engine_when_it_runs_or_is_paused() {
     assert!(exit_must_stop_engine(false, Some(1_700_000_000_000)));
     assert!(exit_must_stop_engine(true, Some(1_700_000_000_000)));
     assert!(!exit_must_stop_engine(false, None));
+}
+
+#[test]
+fn session_end_follows_the_exit_rule_and_needs_boot_start_for_shutdown() {
+    use crate::commands::{session_end_keeps_settings, ServiceFacts};
+
+    let boot = ServiceFacts {
+        installed: true,
+        auto_start: true,
+    };
+    let manual = ServiceFacts {
+        installed: true,
+        auto_start: false,
+    };
+    let absent = ServiceFacts::default();
+
+    // Shutdown or restart: service installed, auto-start, protection running or paused.
+    assert!(session_end_keeps_settings(false, true, boot, true, None));
+    assert!(session_end_keeps_settings(
+        false,
+        true,
+        boot,
+        false,
+        Some(1)
+    ));
+    // Shutdown with a manual-start service: nothing would bring protection back.
+    assert!(!session_end_keeps_settings(false, true, manual, true, None));
+    // Logoff: the normal exit rule, auto-start does not matter.
+    assert!(session_end_keeps_settings(true, true, manual, true, None));
+    assert!(session_end_keeps_settings(true, true, boot, false, Some(1)));
+    // Never keep without a service, with protection off, or without a daemon answer.
+    assert!(!session_end_keeps_settings(true, true, absent, true, None));
+    assert!(!session_end_keeps_settings(true, true, boot, false, None));
+    assert!(!session_end_keeps_settings(true, false, boot, true, None));
+    assert!(!session_end_keeps_settings(false, false, boot, true, None));
 }
 
 #[test]

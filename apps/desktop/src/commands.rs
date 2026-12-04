@@ -196,6 +196,36 @@ pub(crate) fn exit_must_stop_engine(running: bool, paused_until_epoch_ms: Option
     running || paused_until_epoch_ms.is_some()
 }
 
+/// What the desktop knows about the Windows service, cached so the synchronous session-end
+/// handler never has to query the service control manager.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct ServiceFacts {
+    pub installed: bool,
+    pub auto_start: bool,
+}
+
+/// True when a session end (`WM_ENDSESSION`) must leave the proxy settings in place.
+///
+/// Same rule as the normal exit (`prepare_exit`): the daemon answers, the service is installed
+/// and protection is running or paused. A logoff keeps it as is (the service keeps running for
+/// the next sign-in). A shutdown or restart additionally needs the service to start at boot,
+/// otherwise nothing would re-establish protection and the settings must be given back.
+pub(crate) fn session_end_keeps_settings(
+    logoff: bool,
+    daemon_connected: bool,
+    service: ServiceFacts,
+    running: bool,
+    paused_until_epoch_ms: Option<u64>,
+) -> bool {
+    if !daemon_connected || !service.installed {
+        return false;
+    }
+    if !exit_must_stop_engine(running, paused_until_epoch_ms) {
+        return false;
+    }
+    logoff || service.auto_start
+}
+
 #[derive(Clone)]
 pub struct DesktopCommandBridge {
     constants: Arc<SystemConstants>,
@@ -220,6 +250,10 @@ pub struct DesktopCommandBridge {
     self_heal_done: Arc<AtomicBool>,
     /// Set when the app exits while the background service keeps protecting.
     keep_settings_on_exit: Arc<AtomicBool>,
+    /// Cached "service installed" fact (see `ServiceFacts`), read by the session-end handler.
+    service_installed: Arc<AtomicBool>,
+    /// Cached "service starts at boot" fact, read by the session-end handler.
+    service_auto_start: Arc<AtomicBool>,
     /// Settings the self-heal gave back, waiting for the protection to run again.
     healed_settings: Arc<Mutex<HealedSettings>>,
 }
@@ -305,6 +339,8 @@ impl DesktopCommandBridge {
             self_heal_done: Arc::new(AtomicBool::new(false)),
             healed_settings: Arc::new(Mutex::new(HealedSettings::default())),
             keep_settings_on_exit: Arc::new(AtomicBool::new(false)),
+            service_installed: Arc::new(AtomicBool::new(false)),
+            service_auto_start: Arc::new(AtomicBool::new(false)),
         };
 
         bridge.log_info(format!(
@@ -575,6 +611,10 @@ impl DesktopCommandBridge {
         }
 
         self.subscription_active.store(true, Ordering::SeqCst);
+        let refresher = self.clone();
+        tokio::spawn(async move {
+            refresher.refresh_service_facts().await;
+        });
         self.log_info(format!(
             "Connected and subscribed to daemon IPC event stream ({})",
             self.ipc_endpoint_label()
@@ -916,6 +956,50 @@ impl DesktopCommandBridge {
         self.restore_system_settings_on_exit();
     }
 
+    /// Session end (`WM_ENDSESSION`): applies the same keep or restore decision as the normal
+    /// exit, from cached facts only. Synchronous and free of IPC: Windows gives the process very
+    /// little time once the session is ending.
+    pub fn restore_system_settings_on_session_end(&self, logoff: bool) {
+        let diag = self.get_diagnostics();
+        let service = ServiceFacts {
+            installed: self.service_installed.load(Ordering::SeqCst),
+            auto_start: self.service_auto_start.load(Ordering::SeqCst),
+        };
+        if session_end_keeps_settings(
+            logoff,
+            self.is_daemon_connected(),
+            service,
+            diag.running,
+            diag.paused_until_epoch_ms,
+        ) {
+            self.keep_settings_on_exit.store(true, Ordering::SeqCst);
+            self.log_info(
+                "Session ending: leaving the system proxy settings, the service protects",
+            );
+            return;
+        }
+        self.restore_system_settings_on_exit();
+    }
+
+    /// Reads the service facts from the service control manager and caches them.
+    async fn refresh_service_facts(&self) -> ServiceFacts {
+        let facts = tokio::task::spawn_blocking(|| {
+            routeward_core::system::windows_service::query_windows_service_status()
+                .map(|status| ServiceFacts {
+                    installed: status.installed,
+                    auto_start: status.installed && status.auto_start,
+                })
+                .unwrap_or_default()
+        })
+        .await
+        .unwrap_or_default();
+        self.service_installed
+            .store(facts.installed, Ordering::SeqCst);
+        self.service_auto_start
+            .store(facts.auto_start, Ordering::SeqCst);
+        facts
+    }
+
     /// The daemon answered: the next unreachable period starts from zero.
     fn note_daemon_reachable(&self) {
         *self.unreachable_since.lock() = None;
@@ -985,6 +1069,8 @@ impl DesktopCommandBridge {
         let service_installed = tokio::task::spawn_blocking(daemon_launcher::is_service_installed)
             .await
             .unwrap_or(false);
+        self.service_installed
+            .store(service_installed, Ordering::SeqCst);
         if service_installed {
             if !(diag.running || diag.paused_until_epoch_ms.is_some()) {
                 return ExitDisposition::Stopped;
@@ -1506,6 +1592,8 @@ impl DesktopCommandBridge {
                 "Background service not installed, running a plain daemon instead ({reason_key})"
             ));
         }
+        // The install (or its failure) changes what the session-end handler may assume.
+        self.refresh_service_facts().await;
         if outcome.mode == LaunchMode::ServiceInstalled {
             // First successful install of the service: protection also comes back at sign-in.
             self.log_info("Background service installed; enabling the sign-in autostart");
