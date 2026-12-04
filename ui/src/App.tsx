@@ -17,7 +17,6 @@
 import React, {
   lazy,
   Suspense,
-  useCallback,
   useEffect,
   useRef,
   useState
@@ -41,13 +40,7 @@ import {
 import { UI_CONFIG } from './config/constants';
 import { routewardClient } from './services/ipc';
 import { useThemeForge } from './theme/ThemeForgeContext';
-import {
-  BlockedSummaryEntry,
-  Finding,
-  FixAction,
-  InterceptionMode,
-  QueryLogsRequest
-} from './types/routeward';
+import { InterceptionMode } from './types/routeward';
 import { getFriendlyAppName, slugifyRuleKey } from './services/friendly';
 import {
   computeProtectionHealth,
@@ -69,7 +62,7 @@ import {
 } from './components/CommandPaletteModal';
 import { RouteWardLogo } from './components/RouteWardLogo';
 import { ConfirmApplyModal } from './components/ConfirmApplyModal';
-import { ActivitySubtab, ActivitySubtabs } from './components/ActivitySubtabs';
+import { ActivitySubtabs } from './components/ActivitySubtabs';
 import { AnalyzerPanel } from './components/AnalyzerPanel';
 import { BlockedView } from './components/BlockedView';
 import { ToastStack } from './components/ToastStack';
@@ -100,9 +93,8 @@ const DiagnosticExportModal = lazy(() =>
     default: m.DiagnosticExportModal
   }))
 );
-import { LogsJump } from './services/logQuery';
 import { canStartDaemonFromUi } from './services/platform';
-import { useBlockedSummary } from './services/useBlockedSummary';
+import { useActivityDiagnostics } from './services/useActivityDiagnostics';
 import { useEngineControl } from './services/useEngineControl';
 import { useExperienceMode } from './services/useExperienceMode';
 import { useFileDrop } from './services/useFileDrop';
@@ -305,99 +297,35 @@ export const App: React.FC = () => {
   const isEngineRunning = diagnostics.daemonConnected && diagnostics.running;
   const activePrimaryProxy = profile.proxies.find((p) => p.enabled) ?? null;
 
-  const [activitySubtab, setActivitySubtab] =
-    useState<ActivitySubtab>('connections');
-  const [logsJump, setLogsJump] = useState<LogsJump | null>(null);
-  const [diagnosticsRequest, setDiagnosticsRequest] = useState<{
-    tab: 'logs' | 'checkup';
-  } | null>(null);
-  const [findings, setFindings] = useState<Finding[]>([]);
-  const [analyzing, setAnalyzing] = useState(false);
-  const [analyzed, setAnalyzed] = useState(false);
-  const [analyzerError, setAnalyzerError] = useState(false);
-  const [showExportModal, setShowExportModal] = useState(false);
-  const logsJumpSeq = useRef(0);
-
-  const loadBlocked = useCallback(() => routewardClient.getBlocked(), []);
-  const blocked = useBlockedSummary(
-    activeTab === 'activity' && activitySubtab === 'blocked',
-    loadBlocked
-  );
-  const queryLogs = useCallback(
-    (req: QueryLogsRequest) => routewardClient.queryLogs(req),
-    []
-  );
-
-  const [blockedFocus, setBlockedFocus] = useState<Partial<BlockedSummaryEntry> | null>(null);
-
-  const openBlockedTab = () => {
-    setActivitySubtab('blocked');
-    setActiveTab('activity');
-  };
-
-  const openLogsFor = (target: {
-    connectionId?: string;
-    pid?: number;
-    centerMs: number;
-  }) => {
-    logsJumpSeq.current += 1;
-    setLogsJump({ ...target, nonce: logsJumpSeq.current });
-    setDiagnosticsRequest({ tab: 'logs' });
-    setActiveTab('settings');
-  };
-
-  const runAnalyzer = () => {
-    setAnalyzing(true);
-    setAnalyzerError(false);
-    routewardClient
-      .analyzeDiagnostics()
-      .then((res) => {
-        setFindings(res.findings ?? []);
-        setAnalyzed(true);
-      })
-      .catch(() => setAnalyzerError(true))
-      .finally(() => setAnalyzing(false));
-  };
-
-  const openCheckup = () => {
-    setDiagnosticsRequest({ tab: 'checkup' });
-    setActiveTab('settings');
-    runAnalyzer();
-  };
-
-  const handleFix = (fix: FixAction) => {
-    switch (fix.type) {
-      case 'openProxy':
-        setActiveTab('proxy');
-        break;
-      case 'testProxy':
-        void testAndRecordProxy(fix.id).then((report) => {
-          setProxyOutageDetected(!report?.reachable);
-          pushToast(
-            report?.reachable
-              ? t('app.toast.proxy.tested')
-              : t('app.toast.proxy.unreachable'),
-            report?.reachable ? 'success' : 'error'
-          );
-        });
-        break;
-      case 'unblock':
-        setBlockedFocus(fix.key);
-        openBlockedTab();
-        break;
-      case 'editRule':
-        setActiveTab('apps');
-        break;
-      case 'pauseProtection':
-        void handleTemporaryPause(UI_CONFIG.OUTAGE_PAUSE_MINUTES);
-        break;
-      case 'openSetting':
-        setActiveTab('settings');
-        break;
-      default:
-        break;
-    }
-  };
+  const {
+    activitySubtab,
+    setActivitySubtab,
+    logsJump,
+    diagnosticsRequest,
+    findings,
+    analyzing,
+    analyzed,
+    analyzerError,
+    showExportModal,
+    setShowExportModal,
+    queryLogs,
+    blocked,
+    blockedFocus,
+    setBlockedFocus,
+    openBlockedTab,
+    openLogsFor,
+    runAnalyzer,
+    openCheckup,
+    handleFix
+  } = useActivityDiagnostics({
+    t,
+    activeTab,
+    setActiveTab,
+    setProxyOutageDetected,
+    testAndRecordProxy,
+    handleTemporaryPause,
+    pushToast
+  });
 
   const unblockFlow = useUnblockFlow({
     rules: profile.rules,
