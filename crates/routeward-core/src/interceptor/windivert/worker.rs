@@ -30,6 +30,7 @@ use super::*;
 use crate::interceptor::dns_server_exempt::{
     blocked_dns_connection_record, dns_server_block_match, DnsProto,
 };
+use crate::interceptor::nat::PacketSourcePort;
 use crate::interceptor::policy::{
     block_reason_for_decision, ENCRYPTED_DNS_POLICY_RULE_ID, ENCRYPTED_DNS_POLICY_RULE_NAME,
     QUIC_POLICY_RULE_ID, QUIC_POLICY_RULE_NAME, QUIC_PROCESS_NAME, UNKNOWN_PROCESS_RULE_ID,
@@ -78,6 +79,21 @@ struct UdpPathCtx<'a> {
     net_handle: *mut c_void,
 }
 
+impl UdpPathCtx<'_> {
+    /// The same context with `net_handle` re-read from the shared handle, which a live reload may
+    /// have replaced since the context was built.
+    fn with_current_net_handle(&self) -> UdpPathCtx<'_> {
+        UdpPathCtx {
+            ctrl: self.ctrl,
+            active: self.active,
+            api: self.api,
+            shared_net_handle: self.shared_net_handle,
+            rt_handle: self.rt_handle,
+            net_handle: self.shared_net_handle.load(Ordering::Acquire) as *mut c_void,
+        }
+    }
+}
+
 /// How a failed `WinDivertSend` of an injected packet is reported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InjectFailure {
@@ -108,6 +124,10 @@ const DNS_SERVER_PASS_LOG_KEY: &str = "dns_server_exempt_pass";
 const DNS_SERVER_BLOCK_LOG_KEY: &str = "dns_server_exempt_block";
 /// Name of the NAT session that sends DNS-over-TCP to the local resolver.
 const DNS_LOCAL_RESOLVER_RULE_NAME: &str = "DNS:LocalResolver";
+/// Process label of the encrypted DNS record of an IPv4 UDP datagram.
+const UDP_DOT_LABEL_IPV4: &str = "udp-853";
+/// Process label of the encrypted DNS record of an IPv6 UDP datagram.
+const UDP_DOT_LABEL_IPV6: &str = "ipv6-dns";
 /// Rate-limit category of the failed packet injection warning.
 #[cfg(windows)]
 const WINDIVERT_INJECT_FAILED_LOG_KEY: &str = "windivert_inject_failed";
@@ -663,6 +683,7 @@ impl WinDivertInterceptor {
         )
     }
 
+    /// IPv4 entry point of [`Self::dispatch_syn`].
     pub(super) fn dispatch_resolved_syn(
         ctrl: &RouteWardController,
         api: &WinDivertApi,
@@ -672,15 +693,53 @@ impl WinDivertInterceptor {
         meta: Ipv4TcpPacketMeta,
         resolved: Option<(u32, PidResolutionSource)>,
     ) {
+        Self::dispatch_syn(ctrl, api, net_handle, packet, addr, meta, resolved);
+    }
+
+    /// IPv6 entry point of [`Self::dispatch_syn`].
+    pub(super) fn dispatch_resolved_ipv6_syn(
+        ctrl: &RouteWardController,
+        api: &WinDivertApi,
+        net_handle: *mut c_void,
+        packet: &mut [u8],
+        addr: &mut WinDivertAddress,
+        meta: Ipv6TransportPacketMeta,
+        resolved: Option<(u32, PidResolutionSource)>,
+    ) {
+        Self::dispatch_syn(ctrl, api, net_handle, packet, addr, meta, resolved);
+    }
+
+    /// Routes a new outbound TCP SYN of either family once its owner is known (or known to be
+    /// unresolvable): DNS server flows and local DNS pass through, the rules decide the rest.
+    ///
+    /// The two families differ on purpose, each difference is a branch on [`FlowMeta::IS_IPV6`]:
+    /// - IPv6 sends port-53 SYNs to the local resolver BEFORE the loop/exclusion check, IPv4 after
+    ///   it (aligning IPv6 would leak link-local IPv6 DNS, see [`ipv6_tcp_dns_local_resolver`]);
+    /// - IPv6 refuses DNS-over-TLS before evaluating the rules and records it with
+    ///   [`Self::record_dot_blocked`], IPv4 evaluates the rules first and then overrides a
+    ///   DNS-over-TLS verdict with the encrypted DNS policy block;
+    /// - the log lines and the Direct SYN reflection logging differ;
+    /// - the Fake-IP pool only exists for IPv4 (the `*_any` controller helpers answer `false` and
+    ///   `None` for IPv6).
+    fn dispatch_syn<M: TcpFlowMeta>(
+        ctrl: &RouteWardController,
+        api: &WinDivertApi,
+        net_handle: *mut c_void,
+        packet: &mut [u8],
+        addr: &mut WinDivertAddress,
+        meta: M,
+        resolved: Option<(u32, PidResolutionSource)>,
+    ) {
+        let (src, dst) = meta.endpoints();
         let relay_port = ctrl.nat_table.transparent_relay_port();
         let dns_port = ctrl.constants.dns.dns_standard_port;
         let dot_port = ctrl.constants.dns.dns_over_tls_port;
         let pid_opt = resolved.map(|(p, _)| p);
 
         // A DNS server process gets real answers: its TCP port-53 flows never enter the relay.
-        if meta.dst_port == dns_port
+        if dst.port() == dns_port
             && !ctrl.nat_table.is_self_pid(pid_opt)
-            && dns_server_dst_eligible(IpAddr::V4(meta.dst_ip))
+            && dns_server_dst_eligible(dst.ip())
             && Self::handle_dns_server_syn(
                 ctrl,
                 api,
@@ -688,28 +747,41 @@ impl WinDivertInterceptor {
                 packet,
                 addr,
                 &meta.flow_key(),
-                IpAddr::V4(meta.src_ip),
-                meta.src_port,
-                IpAddr::V4(meta.dst_ip),
+                src.ip(),
+                src.port(),
+                dst.ip(),
                 pid_opt,
             )
         {
             return;
         }
 
-        if !ctrl.nat_table.is_loop_or_excluded(
-            pid_opt,
-            meta.src_ip,
-            meta.src_port,
-            meta.dst_ip,
-            meta.dst_port,
-        ) {
+        // IPv6 only: the local resolver decides before the loop/exclusion check. The `||` below
+        // does not evaluate that check when it already decided.
+        let ipv6_local_resolver = M::IS_IPV6
+            && ipv6_tcp_dns_local_resolver(
+                dst.ip(),
+                dst.port(),
+                dns_port,
+                || ctrl.nat_table.is_self_pid(pid_opt),
+                || ctrl.nat_table.is_self_tcp_port(src.port()),
+            );
+
+        if ipv6_local_resolver
+            || !ctrl.nat_table.is_loop_or_excluded(
+                pid_opt,
+                src.ip(),
+                src.port(),
+                dst.ip(),
+                dst.port(),
+            )
+        {
             let (pid, res_source) = resolved.unwrap_or((0, PidResolutionSource::TcpTableFallback));
             let proc_id = ctrl.process_resolver.resolve_by_pid(pid);
-            let dst_ip_str = meta.dst_ip.to_string();
 
-            // 1. Outbound TCP port 53 (DNS-over-TCP from OS DNS client/server): always reflect to local relay
-            if meta.dst_port == dns_port {
+            // Outbound TCP port 53 (DNS-over-TCP from OS DNS client/server): always reflect to
+            // the local relay. IPv4 does it after the loop/exclusion check, IPv6 before it.
+            if ipv6_local_resolver || (!M::IS_IPV6 && dst.port() == dns_port) {
                 Self::insert_nat_session(
                     ctrl,
                     &meta,
@@ -723,17 +795,46 @@ impl WinDivertInterceptor {
                 return;
             }
 
+            // IPv6 refuses DNS-over-TLS before any rule evaluation.
+            if M::IS_IPV6
+                && should_block_outbound_ipv6_dot(
+                    dst.port(),
+                    dot_port,
+                    ctrl.profile
+                        .read()
+                        .security_policy
+                        .block_encrypted_dns_bypass,
+                )
+            {
+                Self::record_dot_blocked(
+                    ctrl,
+                    TransportProtocol::Tcp,
+                    pid,
+                    &proc_id.name,
+                    &proc_id.executable_path,
+                    src.ip(),
+                    src.port(),
+                    dst.ip(),
+                    dst.port(),
+                );
+                Self::reject_blocked_syn(ctrl, api, net_handle, packet, addr);
+                return;
+            }
+
+            let dst_ip_str = dst.ip().to_string();
             let mut eval = Self::evaluate_flow_rule(
                 ctrl,
                 &proc_id,
-                meta.src_port,
+                src.port(),
                 &dst_ip_str,
-                meta.dst_port,
+                dst.port(),
                 TransportProtocol::Tcp,
-                || ctrl.dns.resolve_fake_ip(&meta.dst_ip),
+                || ctrl.resolve_fake_ip_any(&dst.ip()),
             );
 
-            if meta.dst_port == dot_port
+            // IPv4 evaluates the rules first, then overrides a DNS-over-TLS verdict.
+            if !M::IS_IPV6
+                && dst.port() == dot_port
                 && ctrl
                     .profile
                     .read()
@@ -747,22 +848,31 @@ impl WinDivertInterceptor {
 
             match &eval.action {
                 RuleAction::Proxy { .. } | RuleAction::Chain { .. } => {
-                    ctrl.telemetry.push_log(
-                        LogLevel::Info,
-                        COMPONENT_WINDIVERT,
+                    let message = if M::IS_IPV6 {
                         format!(
-                            "Intercepted SYN PID={} process=\"{}\" exe=\"{}\" resolvedVia={} {}:{} -> {}:{} [rule=\"{}\"]",
+                            "Intercepted IPv6 SYN PID={} process=\"{}\" exe=\"{}\" resolvedVia={} {} -> {} [rule=\"{}\"]",
                             proc_id.pid,
                             proc_id.name,
                             proc_id.executable_path,
                             res_source.as_str(),
-                            meta.src_ip,
-                            meta.src_port,
-                            meta.dst_ip,
-                            meta.dst_port,
+                            src,
+                            dst,
                             eval.matched_rule_name
-                        ),
-                    );
+                        )
+                    } else {
+                        format!(
+                            "Intercepted SYN PID={} process=\"{}\" exe=\"{}\" resolvedVia={} {} -> {} [rule=\"{}\"]",
+                            proc_id.pid,
+                            proc_id.name,
+                            proc_id.executable_path,
+                            res_source.as_str(),
+                            src,
+                            dst,
+                            eval.matched_rule_name
+                        )
+                    };
+                    ctrl.telemetry
+                        .push_log(LogLevel::Info, COMPONENT_WINDIVERT, message);
 
                     Self::insert_nat_session(
                         ctrl,
@@ -775,53 +885,63 @@ impl WinDivertInterceptor {
                     Self::reflect_outbound_and_mark(api, packet, addr, &meta, relay_port);
                 }
                 RuleAction::Block => {
-                    ctrl.telemetry.push_log(
-                        LogLevel::Warn,
-                        COMPONENT_WINDIVERT,
+                    // The IPv6 line carries no `resolvedVia`.
+                    let message = if M::IS_IPV6 {
                         format!(
-                            "Blocked SYN PID={} process=\"{}\" exe=\"{}\" resolvedVia={} -> {}:{} [rule=\"{}\"]",
+                            "Blocked IPv6 SYN PID={} process=\"{}\" exe=\"{}\" -> {} [rule=\"{}\"]",
+                            proc_id.pid,
+                            proc_id.name,
+                            proc_id.executable_path,
+                            dst,
+                            eval.matched_rule_name
+                        )
+                    } else {
+                        format!(
+                            "Blocked SYN PID={} process=\"{}\" exe=\"{}\" resolvedVia={} -> {} [rule=\"{}\"]",
                             proc_id.pid,
                             proc_id.name,
                             proc_id.executable_path,
                             res_source.as_str(),
-                            meta.dst_ip,
-                            meta.dst_port,
+                            dst,
                             eval.matched_rule_name
-                        ),
-                    );
-                    Self::record_blocked_syn(ctrl, proc_id, eval, dst_ip_str, meta.dst_port);
+                        )
+                    };
+                    ctrl.telemetry
+                        .push_log(LogLevel::Warn, COMPONENT_WINDIVERT, message);
+                    Self::record_blocked_syn(ctrl, proc_id, eval, dst_ip_str, dst.port());
                     // The SYN is never forwarded; the application is refused at once instead.
                     Self::reject_blocked_syn(ctrl, api, net_handle, packet, addr);
                     return;
                 }
                 RuleAction::Direct => {
-                    let is_fake_ip = ctrl.dns.is_in_fake_subnet(&meta.dst_ip);
+                    let is_fake_ip = ctrl.is_in_fake_subnet_any(&dst.ip());
                     let payload_inspect = needs_payload_inspection(
                         is_fake_ip,
-                        meta.dst_port,
+                        dst.port(),
                         ctrl.constants.network.tls_sni_default_port,
                         &ctrl.constants.network.http_host_inspect_ports,
                         || ctrl.has_enabled_domain_rules(),
                     );
-                    if should_reflect_direct_syn(false, is_fake_ip, payload_inspect) {
-                        ctrl.telemetry.push_log(
-                            LogLevel::Info,
-                            COMPONENT_WINDIVERT,
-                            format!(
-                                "Reflecting Direct SYN (fakeIp={}, payloadInspect={}) PID={} process=\"{}\" exe=\"{}\" resolvedVia={} {}:{} -> {}:{} [rule=\"{}\"]",
-                                is_fake_ip,
-                                payload_inspect,
-                                proc_id.pid,
-                                proc_id.name,
-                                proc_id.executable_path,
-                                res_source.as_str(),
-                                meta.src_ip,
-                                meta.src_port,
-                                meta.dst_ip,
-                                meta.dst_port,
-                                eval.matched_rule_name
-                            ),
-                        );
+                    if should_reflect_direct_syn(M::IS_IPV6, is_fake_ip, payload_inspect) {
+                        // IPv6 logs nothing for a Direct SYN, reflected or not.
+                        if !M::IS_IPV6 {
+                            ctrl.telemetry.push_log(
+                                LogLevel::Info,
+                                COMPONENT_WINDIVERT,
+                                format!(
+                                    "Reflecting Direct SYN (fakeIp={}, payloadInspect={}) PID={} process=\"{}\" exe=\"{}\" resolvedVia={} {} -> {} [rule=\"{}\"]",
+                                    is_fake_ip,
+                                    payload_inspect,
+                                    proc_id.pid,
+                                    proc_id.name,
+                                    proc_id.executable_path,
+                                    res_source.as_str(),
+                                    src,
+                                    dst,
+                                    eval.matched_rule_name
+                                ),
+                            );
+                        }
                         Self::insert_nat_session(
                             ctrl,
                             &meta,
@@ -831,18 +951,17 @@ impl WinDivertInterceptor {
                             eval.matched_rule_name,
                         );
                         Self::reflect_outbound_and_mark(api, packet, addr, &meta, relay_port);
-                    } else {
+                    } else if !M::IS_IPV6 {
                         ctrl.telemetry.push_log(
                             LogLevel::Info,
                             COMPONENT_WINDIVERT,
                             format!(
-                                "Direct pass-through SYN PID={} process=\"{}\" exe=\"{}\" resolvedVia={} -> {}:{}",
+                                "Direct pass-through SYN PID={} process=\"{}\" exe=\"{}\" resolvedVia={} -> {}",
                                 proc_id.pid,
                                 proc_id.name,
                                 proc_id.executable_path,
                                 res_source.as_str(),
-                                meta.dst_ip,
-                                meta.dst_port
+                                dst
                             ),
                         );
                     }
@@ -1006,6 +1125,8 @@ impl WinDivertInterceptor {
         });
     }
 
+    /// IPv4 entry point of [`Self::dispatch_udp`]: the datagram is injected on the shared handle
+    /// current at the time of the call.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn dispatch_resolved_udp(
         ctrl: &RouteWardController,
@@ -1018,227 +1139,19 @@ impl WinDivertInterceptor {
         meta: Ipv4UdpPacketMeta,
         resolved: Option<(u32, PidResolutionSource)>,
     ) {
-        let net_handle = shared_net_handle.load(Ordering::Acquire) as *mut c_void;
-        let pid_opt = resolved.map(|(p, _)| p);
-
-        if ctrl.nat_table.is_loop_or_excluded(
-            pid_opt,
-            meta.src_ip,
-            meta.src_port,
-            meta.dst_ip,
-            meta.dst_port,
-        ) {
-            Self::send_packet_guarded(ctrl, api, net_handle, packet, addr);
-            return;
-        }
-
-        let (pid, res_source) = resolved.unwrap_or((0, PidResolutionSource::TcpTableFallback));
-        let proc_id = ctrl.process_resolver.resolve_by_pid(pid);
-        let dst_ip_str = meta.dst_ip.to_string();
-
-        let eval = Self::evaluate_flow_rule(
-            ctrl,
-            &proc_id,
-            meta.src_port,
-            &dst_ip_str,
-            meta.dst_port,
-            TransportProtocol::Udp,
-            || ctrl.dns.resolve_fake_ip(&meta.dst_ip),
-        );
-
         let path = UdpPathCtx {
             ctrl,
             active,
             api,
             shared_net_handle,
             rt_handle,
-            net_handle,
+            net_handle: shared_net_handle.load(Ordering::Acquire) as *mut c_void,
         };
-        let is_fake_ip = ctrl.dns.is_in_fake_subnet(&meta.dst_ip);
-        match decide_resolved_udp(&eval.action, is_fake_ip) {
-            UdpPlan::PassDirect => {
-                Self::pass_direct_udp(&path, packet, addr, &meta, &proc_id, res_source, &eval);
-            }
-            UdpPlan::Forward { reject } => {
-                Self::forward_udp(&path, packet, addr, meta, proc_id, reject);
-            }
-        }
+        Self::dispatch_udp(&path, packet, addr, meta, resolved);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn dispatch_resolved_ipv6_syn(
-        ctrl: &RouteWardController,
-        api: &WinDivertApi,
-        net_handle: *mut c_void,
-        packet: &mut [u8],
-        addr: &mut WinDivertAddress,
-        meta: Ipv6TransportPacketMeta,
-        resolved: Option<(u32, PidResolutionSource)>,
-    ) {
-        let relay_port = ctrl.nat_table.transparent_relay_port();
-        let dns_port = ctrl.constants.dns.dns_standard_port;
-        let dot_port = ctrl.constants.dns.dns_over_tls_port;
-        let pid_opt = resolved.map(|(p, _)| p);
-        let dst = IpAddr::V6(meta.dst_ip);
-
-        // A DNS server process gets real answers: its TCP port-53 flows never enter the relay.
-        if meta.dst_port == dns_port
-            && !ctrl.nat_table.is_self_pid(pid_opt)
-            && dns_server_dst_eligible(dst)
-            && Self::handle_dns_server_syn(
-                ctrl,
-                api,
-                net_handle,
-                packet,
-                addr,
-                &meta.flow_key(),
-                IpAddr::V6(meta.src_ip),
-                meta.src_port,
-                dst,
-                pid_opt,
-            )
-        {
-            return;
-        }
-
-        if ipv6_tcp_dns_local_resolver(
-            dst,
-            meta.dst_port,
-            dns_port,
-            || ctrl.nat_table.is_self_pid(pid_opt),
-            || ctrl.nat_table.is_self_tcp_port(meta.src_port),
-        ) {
-            let (pid, res_source) = resolved.unwrap_or((0, PidResolutionSource::TcpTableFallback));
-            let proc_id = ctrl.process_resolver.resolve_by_pid(pid);
-            Self::insert_nat_session(
-                ctrl,
-                &meta,
-                proc_id,
-                res_source,
-                RuleAction::Direct,
-                DNS_LOCAL_RESOLVER_RULE_NAME.to_string(),
-            );
-            Self::reflect_outbound_and_mark(api, packet, addr, &meta, relay_port);
-            Self::send_packet_guarded(ctrl, api, net_handle, packet, addr);
-            return;
-        }
-
-        if !ctrl.nat_table.is_loop_or_excluded(
-            pid_opt,
-            meta.src_ip,
-            meta.src_port,
-            meta.dst_ip,
-            meta.dst_port,
-        ) {
-            let (pid, res_source) = resolved.unwrap_or((0, PidResolutionSource::TcpTableFallback));
-            let proc_id = ctrl.process_resolver.resolve_by_pid(pid);
-            if should_block_outbound_ipv6_dot(
-                meta.dst_port,
-                dot_port,
-                ctrl.profile
-                    .read()
-                    .security_policy
-                    .block_encrypted_dns_bypass,
-            ) {
-                Self::record_dot_blocked(
-                    ctrl,
-                    TransportProtocol::Tcp,
-                    pid,
-                    &proc_id.name,
-                    &proc_id.executable_path,
-                    IpAddr::V6(meta.src_ip),
-                    meta.src_port,
-                    dst,
-                    meta.dst_port,
-                );
-                Self::reject_blocked_syn(ctrl, api, net_handle, packet, addr);
-                return;
-            }
-            let dst_ip_str = meta.dst_ip.to_string();
-
-            let eval = Self::evaluate_flow_rule(
-                ctrl,
-                &proc_id,
-                meta.src_port,
-                &dst_ip_str,
-                meta.dst_port,
-                TransportProtocol::Tcp,
-                || None,
-            );
-
-            match &eval.action {
-                RuleAction::Proxy { .. } | RuleAction::Chain { .. } => {
-                    ctrl.telemetry.push_log(
-                        LogLevel::Info,
-                        COMPONENT_WINDIVERT,
-                        format!(
-                            "Intercepted IPv6 SYN PID={} process=\"{}\" exe=\"{}\" resolvedVia={} [{}]:{} -> [{}]:{} [rule=\"{}\"]",
-                            proc_id.pid,
-                            proc_id.name,
-                            proc_id.executable_path,
-                            res_source.as_str(),
-                            meta.src_ip,
-                            meta.src_port,
-                            meta.dst_ip,
-                            meta.dst_port,
-                            eval.matched_rule_name
-                        ),
-                    );
-                    Self::insert_nat_session(
-                        ctrl,
-                        &meta,
-                        proc_id,
-                        res_source,
-                        eval.action,
-                        eval.matched_rule_name,
-                    );
-                    Self::reflect_outbound_and_mark(api, packet, addr, &meta, relay_port);
-                }
-                RuleAction::Block => {
-                    ctrl.telemetry.push_log(
-                        LogLevel::Warn,
-                        COMPONENT_WINDIVERT,
-                        format!(
-                            "Blocked IPv6 SYN PID={} process=\"{}\" exe=\"{}\" -> [{}]:{} [rule=\"{}\"]",
-                            proc_id.pid,
-                            proc_id.name,
-                            proc_id.executable_path,
-                            meta.dst_ip,
-                            meta.dst_port,
-                            eval.matched_rule_name
-                        ),
-                    );
-                    Self::record_blocked_syn(ctrl, proc_id, eval, dst_ip_str, meta.dst_port);
-                    Self::reject_blocked_syn(ctrl, api, net_handle, packet, addr);
-                    return;
-                }
-                RuleAction::Direct => {
-                    let is_fake_ip = ctrl.is_in_fake_subnet_any(&dst);
-                    let payload_inspect = needs_payload_inspection(
-                        is_fake_ip,
-                        meta.dst_port,
-                        ctrl.constants.network.tls_sni_default_port,
-                        &ctrl.constants.network.http_host_inspect_ports,
-                        || ctrl.has_enabled_domain_rules(),
-                    );
-                    if should_reflect_direct_syn(true, is_fake_ip, payload_inspect) {
-                        Self::insert_nat_session(
-                            ctrl,
-                            &meta,
-                            proc_id,
-                            res_source,
-                            RuleAction::Direct,
-                            eval.matched_rule_name,
-                        );
-                        Self::reflect_outbound_and_mark(api, packet, addr, &meta, relay_port);
-                    }
-                }
-            }
-        }
-
-        Self::send_packet_guarded(ctrl, api, net_handle, packet, addr);
-    }
-
+    /// IPv6 entry point of [`Self::dispatch_udp`]: the datagram is injected on the shared handle
+    /// current at the time of the call.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn dispatch_resolved_ipv6_udp(
         ctrl: &RouteWardController,
@@ -1251,49 +1164,60 @@ impl WinDivertInterceptor {
         meta: Ipv6TransportPacketMeta,
         resolved: Option<(u32, PidResolutionSource)>,
     ) {
-        let net_handle = shared_net_handle.load(Ordering::Acquire) as *mut c_void;
-        let pid_opt = resolved.map(|(p, _)| p);
-
-        if ctrl.nat_table.is_loop_or_excluded(
-            pid_opt,
-            meta.src_ip,
-            meta.src_port,
-            meta.dst_ip,
-            meta.dst_port,
-        ) {
-            Self::send_packet_guarded(ctrl, api, net_handle, packet, addr);
-            return;
-        }
-
-        let (pid, res_source) = resolved.unwrap_or((0, PidResolutionSource::TcpTableFallback));
-        let proc_id = ctrl.process_resolver.resolve_by_pid(pid);
-        let dst_ip_str = meta.dst_ip.to_string();
-
-        let eval = Self::evaluate_flow_rule(
-            ctrl,
-            &proc_id,
-            meta.src_port,
-            &dst_ip_str,
-            meta.dst_port,
-            TransportProtocol::Udp,
-            || None,
-        );
-
         let path = UdpPathCtx {
             ctrl,
             active,
             api,
             shared_net_handle,
             rt_handle,
-            net_handle,
+            net_handle: shared_net_handle.load(Ordering::Acquire) as *mut c_void,
         };
-        // IPv6 has no Fake-IP pool: a Direct rule always passes the datagram.
-        match decide_resolved_udp(&eval.action, false) {
+        Self::dispatch_udp(&path, packet, addr, meta, resolved);
+    }
+
+    /// Routes an outbound UDP datagram of either family once its owner is known (or known to be
+    /// unresolvable). IPv6 has no Fake-IP pool, so the `*_any` controller helpers never report a
+    /// Fake-IP destination for it and a Direct rule always passes the datagram.
+    fn dispatch_udp<M: UdpFlowMeta + Send + 'static>(
+        path: &UdpPathCtx<'_>,
+        packet: &[u8],
+        addr: &WinDivertAddress,
+        meta: M,
+        resolved: Option<(u32, PidResolutionSource)>,
+    ) {
+        let ctrl = path.ctrl;
+        let (src, dst) = meta.endpoints();
+        let pid_opt = resolved.map(|(p, _)| p);
+
+        if ctrl
+            .nat_table
+            .is_loop_or_excluded(pid_opt, src.ip(), src.port(), dst.ip(), dst.port())
+        {
+            Self::send_packet_guarded(ctrl, path.api, path.net_handle, packet, addr);
+            return;
+        }
+
+        let (pid, res_source) = resolved.unwrap_or((0, PidResolutionSource::TcpTableFallback));
+        let proc_id = ctrl.process_resolver.resolve_by_pid(pid);
+        let dst_ip_str = dst.ip().to_string();
+
+        let eval = Self::evaluate_flow_rule(
+            ctrl,
+            &proc_id,
+            src.port(),
+            &dst_ip_str,
+            dst.port(),
+            TransportProtocol::Udp,
+            || ctrl.resolve_fake_ip_any(&dst.ip()),
+        );
+
+        let is_fake_ip = ctrl.is_in_fake_subnet_any(&dst.ip());
+        match decide_resolved_udp(&eval.action, is_fake_ip) {
             UdpPlan::PassDirect => {
-                Self::pass_direct_udp(&path, packet, addr, &meta, &proc_id, res_source, &eval);
+                Self::pass_direct_udp(path, packet, addr, &meta, &proc_id, res_source, &eval);
             }
             UdpPlan::Forward { reject } => {
-                Self::forward_udp(&path, packet, addr, meta, proc_id, reject);
+                Self::forward_udp(path, packet, addr, meta, proc_id, reject);
             }
         }
     }
@@ -1611,27 +1535,15 @@ impl WinDivertInterceptor {
         let ctrl_net = &ctx.ctrl_net;
         let api = ctx.api;
         let handle = ctx.handle;
-        let shared_net_handle = &ctx.shared_net_handle;
-        let active_net = &ctx.active_net;
-        let rt_handle = &ctx.rt_handle;
-        let syn_queue_producer = &ctx.syn_queue_producer;
-        let syn_v6_queue_producer = &ctx.syn_v6_queue_producer;
-        let udp_queue_producer = &ctx.udp_queue_producer;
-        let udp_v6_queue_producer = &ctx.udp_v6_queue_producer;
-        let ports = ctx.ports;
-        let dns_port = ports.dns;
-        let llmnr_port = ports.llmnr;
-        let netbios_ns_port = ports.netbios_ns;
-        let relay_port = ctx.relay_port;
         // The caller never reads the address again: work on a copy, as the loop body did.
         let mut addr = *addr;
         let pkt_len = packet.len();
         let path = UdpPathCtx {
             ctrl: ctrl_net,
-            active: active_net,
+            active: &ctx.active_net,
             api: &api,
-            shared_net_handle,
-            rt_handle,
+            shared_net_handle: &ctx.shared_net_handle,
+            rt_handle: &ctx.rt_handle,
             net_handle: handle,
         };
 
@@ -1651,410 +1563,59 @@ impl WinDivertInterceptor {
             return;
         }
 
-        // Case 0: Outbound IPv6 DNS (port 53), DoT (port 853), QUIC (port 443), or mDNS/LLMNR
+        // Case 0: Outbound IPv6 UDP (DNS, DoT, QUIC, mDNS/LLMNR, general) or TCP
         if let Some(v6_meta) = parse_ipv6_transport_meta(packet) {
-            let (kill_switch_enabled, block_encrypted_dns, block_quic) = {
-                let prof = ctrl_net.profile.read();
-                (
-                    prof.security_policy.kill_switch_enabled,
-                    prof.security_policy.block_encrypted_dns_bypass,
-                    prof.security_policy.block_quic_udp_443,
-                )
-            };
             if v6_meta.next_header == crate::interceptor::nat::IPPROTO_UDP
                 && !ctrl_net.nat_table.is_self_udp_port(v6_meta.src_port)
             {
-                let udp_class = classify_outbound_udp(
-                    IpAddr::V6(v6_meta.dst_ip),
-                    v6_meta.dst_port,
-                    UdpPolicy {
-                        ports,
-                        block_encrypted_dns,
-                        block_quic,
-                    },
-                    || {
-                        ctrl_net.nat_table.is_loop_or_excluded(
-                            None,
-                            v6_meta.src_ip,
-                            v6_meta.src_port,
-                            v6_meta.dst_ip,
-                            v6_meta.dst_port,
-                        )
-                    },
-                );
-                match udp_class {
-                    UdpClass::EncryptedDnsBlocked => {
-                        Self::record_dot_blocked(
-                            ctrl_net,
-                            TransportProtocol::Udp,
-                            0,
-                            "ipv6-dns",
-                            "ipv6-dns",
-                            IpAddr::V6(v6_meta.src_ip),
-                            v6_meta.src_port,
-                            IpAddr::V6(v6_meta.dst_ip),
-                            v6_meta.dst_port,
-                        );
-                        Self::reject_udp_with_icmp(ctrl_net, &api, handle, packet, &addr, &v6_meta);
-                        return;
-                    }
-                    UdpClass::QuicBlocked => {
-                        Self::reject_udp_with_icmp(ctrl_net, &api, handle, packet, &addr, &v6_meta);
-                        Self::record_quic_udp_443_blocked(
-                            ctrl_net,
-                            ports.quic,
-                            IpAddr::V6(v6_meta.src_ip),
-                            v6_meta.src_port,
-                            IpAddr::V6(v6_meta.dst_ip),
-                            v6_meta.dst_port,
-                        );
-                        return;
-                    }
-                    UdpClass::LocalDiscovery => {
-                        let udp_payload = &packet[v6_meta.payload_range()];
-                        if !matches!(
-                            ctrl_net.dns.classify_local_name_query(udp_payload),
-                            LocalNameQueryDecision::AllowLocal { .. }
-                        ) {
-                            return;
-                        }
-                        Self::send_packet_guarded(
-                            ctrl_net,
-                            &api,
-                            handle,
-                            &packet[..pkt_len],
-                            &addr,
-                        );
-                        return;
-                    }
-                    UdpClass::DnsQuery => {
-                        Self::handle_udp_dns_query(
-                            &path,
-                            packet,
-                            &addr,
-                            v6_meta,
-                            InjectFailure::Warn,
-                        );
-                        return;
-                    }
-                    UdpClass::General => {
-                        let resolved = ctrl_net.nat_table.try_resolve_pid_nonblocking(
-                            SocketKey::new(IPPROTO_UDP, true, v6_meta.src_port),
-                            ProcessResolver::find_pid_for_udp_port,
-                        );
-                        if resolved.is_some() {
-                            Self::dispatch_resolved_ipv6_udp(
-                                ctrl_net,
-                                active_net,
-                                &api,
-                                shared_net_handle,
-                                rt_handle,
-                                packet,
-                                &addr,
-                                v6_meta,
-                                resolved,
-                            );
-                        } else if let Some(evicted) = udp_v6_queue_producer.enqueue(
-                            &ctrl_net.nat_table,
-                            (packet.to_vec(), addr),
-                            v6_meta,
-                            kill_switch_enabled,
-                        ) {
-                            ctrl_net.log_pending_udp_outcome(&evicted);
-                            if let PendingUdpOutcome::TimedOutReinject {
-                                payload: (ev_pkt, ev_addr),
-                                ..
-                            } = evicted
-                            {
-                                Self::send_packet_guarded(
-                                    ctrl_net, &api, handle, &ev_pkt, &ev_addr,
-                                );
-                            }
-                        }
-                        return;
-                    }
-                    // IPv6 has no NetBIOS special case; anything else is sent unmodified below.
-                    UdpClass::NetbiosNameService | UdpClass::Unhandled => {}
+                if Self::handle_outbound_udp(
+                    ctx.ports,
+                    &path,
+                    packet,
+                    &addr,
+                    v6_meta,
+                    &ctx.udp_v6_queue_producer,
+                ) {
+                    return;
                 }
             } else if parse_ipv6_tcp_meta(packet).is_some() {
-                if v6_meta.src_port == relay_port {
-                    let Some(session) = ctrl_net
-                        .nat_table
-                        .get_session_by_relay_peer(v6_meta.dst_ip, v6_meta.dst_port)
-                    else {
-                        return;
-                    };
-                    if !Self::reflect_relay_reply_and_mark(
-                        &api, packet, &mut addr, &v6_meta, &session,
-                    ) {
-                        return;
-                    }
-                } else if Self::dns_server_syn_before_session(
-                    ctrl_net, &api, handle, packet, &addr, &v6_meta,
+                if !Self::handle_tcp_network_packet(
+                    ctx,
+                    packet,
+                    &mut addr,
+                    v6_meta,
+                    &ctx.syn_v6_queue_producer,
                 ) {
-                    // Case B0 (IPv6): see the IPv4 twin.
-                    return;
-                } else if let Some(existing_session) = ctrl_net
-                    .nat_table
-                    .get_session_by_flow(&v6_meta.outbound_flow_key())
-                {
-                    if existing_session_reflects(&existing_session.action) {
-                        Self::reflect_outbound_and_mark(
-                            &api, packet, &mut addr, &v6_meta, relay_port,
-                        );
-                    }
-                } else if v6_meta.is_syn_only() {
-                    let resolved = ctrl_net.nat_table.try_resolve_pid_nonblocking(
-                        v6_meta.tcp_socket_key(),
-                        ProcessResolver::find_pid_for_tcp_port,
-                    );
-                    if syn_dispatch_now(resolved.is_some(), v6_meta.dst_port, dns_port, || {
-                        ctrl_net.nat_table.is_self_tcp_port(v6_meta.src_port)
-                    }) {
-                        Self::dispatch_resolved_ipv6_syn(
-                            ctrl_net, &api, handle, packet, &mut addr, v6_meta, resolved,
-                        );
-                    } else {
-                        if let Some(evicted) =
-                            syn_v6_queue_producer.enqueue((packet.to_vec(), addr), v6_meta)
-                        {
-                            Self::warn_pending_syn_overflow(
-                                ctrl_net,
-                                evicted.enqueued_at.elapsed().as_millis() as u64,
-                            );
-                        }
-                    }
-                    return;
+                    Self::send_packet_guarded(ctrl_net, &api, handle, &packet[..pkt_len], &addr);
                 }
-                Self::send_packet_guarded(ctrl_net, &api, handle, &packet[..pkt_len], &addr);
                 return;
             }
         }
 
-        // Case 1: Outbound IPv4 UDP DNS (53), DoQ (853), QUIC (443), mDNS (5353), LLMNR (5355), or NetBIOS-NS (137)
+        // Case 1: Outbound IPv4 UDP DNS (53), DoQ (853), QUIC (443), mDNS (5353), LLMNR (5355),
+        // NetBIOS-NS (137) or general interception
         if let Some(udp_meta) = parse_ipv4_udp_meta(packet) {
-            if !ctrl_net.nat_table.is_self_udp_port(udp_meta.src_port) {
-                let (block_encrypted_dns, block_quic) = {
-                    let prof = ctrl_net.profile.read();
-                    (
-                        prof.security_policy.block_encrypted_dns_bypass,
-                        prof.security_policy.block_quic_udp_443,
-                    )
-                };
-                let udp_class = classify_outbound_udp(
-                    IpAddr::V4(udp_meta.dst_ip),
-                    udp_meta.dst_port,
-                    UdpPolicy {
-                        ports,
-                        block_encrypted_dns,
-                        block_quic,
-                    },
-                    || {
-                        ctrl_net.nat_table.is_loop_or_excluded(
-                            None,
-                            udp_meta.src_ip,
-                            udp_meta.src_port,
-                            udp_meta.dst_ip,
-                            udp_meta.dst_port,
-                        )
-                    },
-                );
-                match udp_class {
-                    UdpClass::EncryptedDnsBlocked => {
-                        Self::record_dot_blocked(
-                            ctrl_net,
-                            TransportProtocol::Udp,
-                            0,
-                            "udp-853",
-                            "udp-853",
-                            IpAddr::V4(udp_meta.src_ip),
-                            udp_meta.src_port,
-                            IpAddr::V4(udp_meta.dst_ip),
-                            udp_meta.dst_port,
-                        );
-                        Self::reject_udp_with_icmp(
-                            ctrl_net, &api, handle, packet, &addr, &udp_meta,
-                        );
-                        return;
-                    }
-                    // QUIC (UDP 443): reject with inbound ICMPv4 Port Unreachable (Type 3, Code 3), falling back to drop
-                    UdpClass::QuicBlocked => {
-                        Self::reject_udp_with_icmp(
-                            ctrl_net, &api, handle, packet, &addr, &udp_meta,
-                        );
-                        Self::record_quic_udp_443_blocked(
-                            ctrl_net,
-                            ports.quic,
-                            IpAddr::V4(udp_meta.src_ip),
-                            udp_meta.src_port,
-                            IpAddr::V4(udp_meta.dst_ip),
-                            udp_meta.dst_port,
-                        );
-                        return;
-                    }
-                    // LLMNR (5355) and mDNS (5353): allow local names directly, block public FQDNs
-                    UdpClass::LocalDiscovery => {
-                        let proto_label = if udp_meta.dst_port == llmnr_port {
-                            "LLMNR"
-                        } else {
-                            "mDNS"
-                        };
-                        let udp_payload = &packet[udp_meta.payload_range()];
-                        match ctrl_net.dns.classify_local_name_query(udp_payload) {
-                            LocalNameQueryDecision::AllowLocal { qname } => {
-                                ctrl_net.telemetry.push_log(
-                                    LogLevel::Debug,
-                                    COMPONENT_WINDIVERT,
-                                    format!(
-                                        "Allowed local {proto_label} query \"{qname}\" (UDP port {}) -> {}:{}",
-                                        udp_meta.dst_port, udp_meta.dst_ip, udp_meta.dst_port
-                                    ),
-                                );
-                                Self::send_packet_guarded(
-                                    ctrl_net,
-                                    &api,
-                                    handle,
-                                    &packet[..pkt_len],
-                                    &addr,
-                                );
-                                return;
-                            }
-                            LocalNameQueryDecision::BlockPublicFqdn { qname } => {
-                                ctrl_net.push_rate_limited_warn(
-                                    &format!("{proto_label}:{qname}"),
-                                    COMPONENT_WINDIVERT,
-                                    format!(
-                                        "Blocked public FQDN \"{qname}\" over {proto_label} (UDP port {}) {}:{} -> {}:{}",
-                                        udp_meta.dst_port,
-                                        udp_meta.src_ip,
-                                        udp_meta.src_port,
-                                        udp_meta.dst_ip,
-                                        udp_meta.dst_port
-                                    ),
-                                );
-                                ctrl_net.record_blocked_udp(
-                                    SocketAddr::new(IpAddr::V4(udp_meta.src_ip), udp_meta.src_port),
-                                    BlockedRecord::new(
-                                        BlockReason::LocalNameGuard,
-                                        TransportProtocol::Udp,
-                                        format!("LocalNameGuard:{proto_label}"),
-                                    )
-                                    .process(
-                                        proto_label.to_lowercase(),
-                                        proto_label.to_lowercase(),
-                                        0,
-                                    )
-                                    .target(udp_meta.dst_ip.to_string(), udp_meta.dst_port)
-                                    .with_ip(Some(udp_meta.dst_ip.to_string()))
-                                    .with_domain(Some(qname)),
-                                );
-                                return;
-                            }
-                            LocalNameQueryDecision::BlockMalformed => {
-                                return;
-                            }
-                        }
-                    }
-                    // NetBIOS-NS (137): block if targeting a non-local / public IPv4 address, allow local directly
-                    UdpClass::NetbiosNameService => {
-                        if !is_private_or_local_ipv4(udp_meta.dst_ip) {
-                            ctrl_net.push_rate_limited_warn(
-                                &format!("netbios:{}", udp_meta.dst_ip),
-                                COMPONENT_WINDIVERT,
-                                format!(
-                                    "Blocked NetBIOS-NS (UDP port {}) toward public IP {}:{}",
-                                    netbios_ns_port, udp_meta.dst_ip, udp_meta.dst_port
-                                ),
-                            );
-                            ctrl_net.record_blocked_udp(
-                                SocketAddr::new(IpAddr::V4(udp_meta.src_ip), udp_meta.src_port),
-                                BlockedRecord::new(
-                                    BlockReason::LocalNameGuard,
-                                    TransportProtocol::Udp,
-                                    "LocalNameGuard:NetBIOS",
-                                )
-                                .process("netbios-ns", "netbios-ns", 0)
-                                .target(udp_meta.dst_ip.to_string(), udp_meta.dst_port)
-                                .with_ip(Some(udp_meta.dst_ip.to_string())),
-                            );
-                            return;
-                        }
-                        Self::send_packet_guarded(
-                            ctrl_net,
-                            &api,
-                            handle,
-                            &packet[..pkt_len],
-                            &addr,
-                        );
-                        return;
-                    }
-                    UdpClass::DnsQuery => {
-                        Self::handle_udp_dns_query(
-                            &path,
-                            packet,
-                            &addr,
-                            udp_meta,
-                            InjectFailure::Silent,
-                        );
-                        return;
-                    }
-                    // General outbound IPv4 UDP interception (skipping multicast/broadcast/loopback and upstream proxy exclusions)
-                    UdpClass::General => {
-                        let resolved = ctrl_net.nat_table.try_resolve_pid_nonblocking(
-                            SocketKey::new(IPPROTO_UDP, false, udp_meta.src_port),
-                            ProcessResolver::find_pid_for_udp_port,
-                        );
-                        if resolved.is_some() {
-                            Self::dispatch_resolved_udp(
-                                ctrl_net,
-                                active_net,
-                                &api,
-                                shared_net_handle,
-                                rt_handle,
-                                packet,
-                                &addr,
-                                udp_meta,
-                                resolved,
-                            );
-                        } else {
-                            let kill_switch_enabled =
-                                ctrl_net.profile.read().security_policy.kill_switch_enabled;
-                            if let Some(evicted) = udp_queue_producer.enqueue(
-                                &ctrl_net.nat_table,
-                                (packet.to_vec(), addr),
-                                udp_meta,
-                                kill_switch_enabled,
-                            ) {
-                                ctrl_net.log_pending_udp_outcome(&evicted);
-                                if let PendingUdpOutcome::TimedOutReinject {
-                                    payload: (ev_pkt, ev_addr),
-                                    ..
-                                } = evicted
-                                {
-                                    Self::send_packet_guarded(
-                                        ctrl_net, &api, handle, &ev_pkt, &ev_addr,
-                                    );
-                                }
-                            }
-                        }
-                        return;
-                    }
-                    UdpClass::Unhandled => {}
-                }
+            if !ctrl_net.nat_table.is_self_udp_port(udp_meta.src_port)
+                && Self::handle_outbound_udp(
+                    ctx.ports,
+                    &path,
+                    packet,
+                    &addr,
+                    udp_meta,
+                    &ctx.udp_queue_producer,
+                )
+            {
+                return;
             }
         }
 
         if let Some(meta) = parse_ipv4_tcp_meta(packet) {
-            if Self::handle_ipv4_tcp_network_packet(
-                ctrl_net,
-                &api,
-                handle,
+            if Self::handle_tcp_network_packet(
+                ctx,
                 packet,
                 &mut addr,
                 meta,
-                relay_port,
-                dns_port,
-                syn_queue_producer,
+                &ctx.syn_queue_producer,
             ) {
                 return;
             }
@@ -2063,26 +1624,280 @@ impl WinDivertInterceptor {
         Self::send_packet_guarded(ctrl_net, &api, handle, &packet[..pkt_len], &addr);
     }
 
-    /// Handles an outbound IPv4 TCP packet in the network reflection loop.
+    /// Applies the outbound UDP policy of either family to a datagram of a socket that is not
+    /// RouteWard's own: encrypted DNS, QUIC, local-name discovery, NetBIOS, DNS, then general
+    /// interception (resolved at once, or queued until its owner is known).
+    /// Returns `true` when the datagram has been consumed (sent, rejected, queued or dropped) and
+    /// `false` when the caller should go on and send it unmodified.
+    ///
+    /// Per-family differences, each a branch on [`FlowMeta::IS_IPV6`]: the process label of the
+    /// encrypted DNS record, the local-name discovery handling and the DNS reply injection failure
+    /// reporting. NetBIOS is IPv4 only: the `classify_outbound_udp` classifier in `verdict.rs` gates
+    /// it on IPv4 and never reports it for IPv6.
+    fn handle_outbound_udp<M>(
+        ports: NetworkPorts,
+        path: &UdpPathCtx<'_>,
+        packet: &[u8],
+        addr: &WinDivertAddress,
+        meta: M,
+        pending_queue: &PendingUdpQueue<(Vec<u8>, WinDivertAddress), M>,
+    ) -> bool
+    where
+        M: UdpFlowMeta + PacketSourcePort + Send + 'static,
+    {
+        let ctrl = path.ctrl;
+        let (src, dst) = meta.endpoints();
+        let (block_encrypted_dns, block_quic) = {
+            let prof = ctrl.profile.read();
+            (
+                prof.security_policy.block_encrypted_dns_bypass,
+                prof.security_policy.block_quic_udp_443,
+            )
+        };
+        let udp_class = classify_outbound_udp(
+            dst.ip(),
+            dst.port(),
+            UdpPolicy {
+                ports,
+                block_encrypted_dns,
+                block_quic,
+            },
+            || {
+                ctrl.nat_table
+                    .is_loop_or_excluded(None, src.ip(), src.port(), dst.ip(), dst.port())
+            },
+        );
+        match udp_class {
+            UdpClass::EncryptedDnsBlocked => {
+                let label = if M::IS_IPV6 {
+                    UDP_DOT_LABEL_IPV6
+                } else {
+                    UDP_DOT_LABEL_IPV4
+                };
+                Self::record_dot_blocked(
+                    ctrl,
+                    TransportProtocol::Udp,
+                    0,
+                    label,
+                    label,
+                    src.ip(),
+                    src.port(),
+                    dst.ip(),
+                    dst.port(),
+                );
+                Self::reject_udp_with_icmp(ctrl, path.api, path.net_handle, packet, addr, &meta);
+                true
+            }
+            // QUIC (UDP 443): reject with an inbound ICMP (or ICMPv6) Port Unreachable, falling
+            // back to drop.
+            UdpClass::QuicBlocked => {
+                Self::reject_udp_with_icmp(ctrl, path.api, path.net_handle, packet, addr, &meta);
+                Self::record_quic_udp_443_blocked(
+                    ctrl,
+                    ports.quic,
+                    src.ip(),
+                    src.port(),
+                    dst.ip(),
+                    dst.port(),
+                );
+                true
+            }
+            UdpClass::LocalDiscovery => {
+                Self::handle_local_discovery_udp(path, ports.llmnr, packet, addr, &meta);
+                true
+            }
+            UdpClass::NetbiosNameService => {
+                Self::handle_netbios_name_service_udp(path, ports.netbios_ns, packet, addr, &meta)
+            }
+            UdpClass::DnsQuery => {
+                // IPv6 reports a failed reply injection, IPv4 stays silent.
+                let failure = if M::IS_IPV6 {
+                    InjectFailure::Warn
+                } else {
+                    InjectFailure::Silent
+                };
+                Self::handle_udp_dns_query(path, packet, addr, meta, failure);
+                true
+            }
+            // General outbound UDP interception (skipping multicast/broadcast/loopback and
+            // upstream proxy exclusions).
+            UdpClass::General => {
+                let resolved = ctrl.nat_table.try_resolve_pid_nonblocking(
+                    SocketKey::new(IPPROTO_UDP, M::IS_IPV6, src.port()),
+                    ProcessResolver::find_pid_for_udp_port,
+                );
+                if resolved.is_some() {
+                    Self::dispatch_udp(
+                        &path.with_current_net_handle(),
+                        packet,
+                        addr,
+                        meta,
+                        resolved,
+                    );
+                } else {
+                    let kill_switch_enabled =
+                        ctrl.profile.read().security_policy.kill_switch_enabled;
+                    if let Some(evicted) = pending_queue.enqueue(
+                        &ctrl.nat_table,
+                        (packet.to_vec(), *addr),
+                        meta,
+                        kill_switch_enabled,
+                    ) {
+                        ctrl.log_pending_udp_outcome(&evicted);
+                        if let PendingUdpOutcome::TimedOutReinject {
+                            payload: (ev_pkt, ev_addr),
+                            ..
+                        } = evicted
+                        {
+                            Self::send_packet_guarded(
+                                ctrl,
+                                path.api,
+                                path.net_handle,
+                                &ev_pkt,
+                                &ev_addr,
+                            );
+                        }
+                    }
+                }
+                true
+            }
+            UdpClass::Unhandled => false,
+        }
+    }
+
+    /// LLMNR (5355) and mDNS (5353): local names are sent on, public FQDNs and malformed queries
+    /// are dropped. IPv4 logs and records the decision; IPv6 drops silently.
+    fn handle_local_discovery_udp<M: UdpFlowMeta>(
+        path: &UdpPathCtx<'_>,
+        llmnr_port: u16,
+        packet: &[u8],
+        addr: &WinDivertAddress,
+        meta: &M,
+    ) {
+        let ctrl = path.ctrl;
+        let (src, dst) = meta.endpoints();
+        let udp_payload = &packet[meta.payload_range()];
+        let decision = ctrl.dns.classify_local_name_query(udp_payload);
+        if M::IS_IPV6 {
+            if matches!(decision, LocalNameQueryDecision::AllowLocal { .. }) {
+                Self::send_packet_guarded(ctrl, path.api, path.net_handle, packet, addr);
+            }
+            return;
+        }
+        let proto_label = if dst.port() == llmnr_port {
+            "LLMNR"
+        } else {
+            "mDNS"
+        };
+        match decision {
+            LocalNameQueryDecision::AllowLocal { qname } => {
+                ctrl.telemetry.push_log(
+                    LogLevel::Debug,
+                    COMPONENT_WINDIVERT,
+                    format!(
+                        "Allowed local {proto_label} query \"{qname}\" (UDP port {}) -> {}:{}",
+                        dst.port(),
+                        dst.ip(),
+                        dst.port()
+                    ),
+                );
+                Self::send_packet_guarded(ctrl, path.api, path.net_handle, packet, addr);
+            }
+            LocalNameQueryDecision::BlockPublicFqdn { qname } => {
+                ctrl.push_rate_limited_warn(
+                    &format!("{proto_label}:{qname}"),
+                    COMPONENT_WINDIVERT,
+                    format!(
+                        "Blocked public FQDN \"{qname}\" over {proto_label} (UDP port {}) {}:{} -> {}:{}",
+                        dst.port(),
+                        src.ip(),
+                        src.port(),
+                        dst.ip(),
+                        dst.port()
+                    ),
+                );
+                ctrl.record_blocked_udp(
+                    src,
+                    BlockedRecord::new(
+                        BlockReason::LocalNameGuard,
+                        TransportProtocol::Udp,
+                        format!("LocalNameGuard:{proto_label}"),
+                    )
+                    .process(proto_label.to_lowercase(), proto_label.to_lowercase(), 0)
+                    .target(dst.ip().to_string(), dst.port())
+                    .with_ip(Some(dst.ip().to_string()))
+                    .with_domain(Some(qname)),
+                );
+            }
+            LocalNameQueryDecision::BlockMalformed => {}
+        }
+    }
+
+    /// NetBIOS-NS (137), IPv4 only: a datagram toward a public address is dropped and recorded, a
+    /// local one is sent on. Returns `false` for a destination that is not IPv4, which the
+    /// classifier never reports.
+    fn handle_netbios_name_service_udp<M: UdpFlowMeta>(
+        path: &UdpPathCtx<'_>,
+        netbios_ns_port: u16,
+        packet: &[u8],
+        addr: &WinDivertAddress,
+        meta: &M,
+    ) -> bool {
+        let ctrl = path.ctrl;
+        let (src, dst) = meta.endpoints();
+        let IpAddr::V4(dst_v4) = dst.ip() else {
+            return false;
+        };
+        if !is_private_or_local_ipv4(dst_v4) {
+            ctrl.push_rate_limited_warn(
+                &format!("netbios:{dst_v4}"),
+                COMPONENT_WINDIVERT,
+                format!(
+                    "Blocked NetBIOS-NS (UDP port {}) toward public IP {}:{}",
+                    netbios_ns_port,
+                    dst_v4,
+                    dst.port()
+                ),
+            );
+            ctrl.record_blocked_udp(
+                src,
+                BlockedRecord::new(
+                    BlockReason::LocalNameGuard,
+                    TransportProtocol::Udp,
+                    "LocalNameGuard:NetBIOS",
+                )
+                .process("netbios-ns", "netbios-ns", 0)
+                .target(dst_v4.to_string(), dst.port())
+                .with_ip(Some(dst_v4.to_string())),
+            );
+            return true;
+        }
+        Self::send_packet_guarded(ctrl, path.api, path.net_handle, packet, addr);
+        true
+    }
+
+    /// Handles an outbound TCP packet of either family in the network reflection loop.
     /// Returns `true` when the packet has already been consumed, reflected-and-sent, queued, or
     /// dropped, and `false` when the caller should pass it to `send_packet_guarded`.
-    #[allow(clippy::too_many_arguments)]
-    fn handle_ipv4_tcp_network_packet(
-        ctrl_net: &RouteWardController,
-        api: &WinDivertApi,
-        handle: *mut c_void,
+    fn handle_tcp_network_packet<M: TcpFlowMeta>(
+        ctx: &NetLoopCtx,
         packet: &mut [u8],
         addr: &mut WinDivertAddress,
-        meta: crate::interceptor::nat::Ipv4TcpPacketMeta,
-        relay_port: u16,
-        dns_port: u16,
-        syn_queue_producer: &PendingSynQueue<(Vec<u8>, WinDivertAddress)>,
+        meta: M,
+        pending_syn_queue: &PendingSynQueue<(Vec<u8>, WinDivertAddress), M>,
     ) -> bool {
+        let ctrl_net = &ctx.ctrl_net;
+        let api = &ctx.api;
+        let handle = ctx.handle;
+        let relay_port = ctx.relay_port;
+        let dns_port = ctx.ports.dns;
+        let (src, dst) = meta.endpoints();
+
         // Case A: Outbound reply from our local transparent relay back to the client
-        if meta.src_port == relay_port {
+        if src.port() == relay_port {
             let Some(session) = ctrl_net
                 .nat_table
-                .get_session_by_relay_peer(meta.dst_ip, meta.dst_port)
+                .get_session_by_relay_peer(dst.ip(), dst.port())
             else {
                 // Never emit unreflected local relay teardown packets onto the wire
                 return true;
@@ -2099,10 +1914,7 @@ impl WinDivertInterceptor {
             return true;
         }
 
-        if let Some(existing_session) = ctrl_net
-            .nat_table
-            .get_session_by_flow(&meta.outbound_flow_key())
-        {
+        if let Some(existing_session) = ctrl_net.nat_table.get_session_by_flow(&meta.flow_key()) {
             // Case B: Subsequent packets of an already-redirected 4-tuple flow
             if existing_session_reflects(&existing_session.action) {
                 Self::reflect_outbound_and_mark(api, packet, addr, &meta, relay_port);
@@ -2110,20 +1922,20 @@ impl WinDivertInterceptor {
             return false;
         }
 
-        if meta.is_syn_only() {
+        if meta.syn_only() {
             // Case C: New outbound TCP SYN -> try immediate non-blocking PID lookup
             let resolved = ctrl_net.nat_table.try_resolve_pid_nonblocking(
                 meta.tcp_socket_key(),
                 ProcessResolver::find_pid_for_tcp_port,
             );
-            if syn_dispatch_now(resolved.is_some(), meta.dst_port, dns_port, || {
-                ctrl_net.nat_table.is_self_tcp_port(meta.src_port)
+            if syn_dispatch_now(resolved.is_some(), dst.port(), dns_port, || {
+                ctrl_net.nat_table.is_self_tcp_port(src.port())
             }) {
-                Self::dispatch_resolved_syn(ctrl_net, api, handle, packet, addr, meta, resolved);
+                Self::dispatch_syn(ctrl_net, api, handle, packet, addr, meta, resolved);
                 return true;
             }
             // Enqueue into non-blocking PendingSynQueue so the receive loop never stalls
-            if let Some(evicted) = syn_queue_producer.enqueue((packet.to_vec(), *addr), meta) {
+            if let Some(evicted) = pending_syn_queue.enqueue((packet.to_vec(), *addr), meta) {
                 Self::warn_pending_syn_overflow(
                     ctrl_net,
                     evicted.enqueued_at.elapsed().as_millis() as u64,

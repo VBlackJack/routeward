@@ -43,6 +43,9 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 /// Fake network handle handed to the worker (never dereferenced).
 const FAKE_HANDLE: usize = 1;
 
+/// Handle a live reload publishes in the shared slot.
+const RELOADED_HANDLE: usize = FAKE_HANDLE + 1;
+
 const TCP_FLAG_SYN_BIT: u8 = 0x02;
 const TCP_FLAG_ACK_BIT: u8 = 0x10;
 const TCP_FLAG_RST_BIT: u8 = 0x04;
@@ -99,6 +102,8 @@ const IPV6_FRAGMENT_NEXT_HEADER: u8 = 44;
 /// One packet handed to the fake `WinDivertSend`.
 #[derive(Clone)]
 struct SentPacket {
+    /// Network handle the packet was injected on.
+    handle: usize,
     bytes: Vec<u8>,
     outbound: bool,
     impostor: bool,
@@ -151,7 +156,7 @@ unsafe extern "system" fn fake_recv(
 }
 
 unsafe extern "system" fn fake_send(
-    _handle: *mut c_void,
+    handle: *mut c_void,
     packet: *const c_void,
     packet_len: u32,
     send_len: *mut u32,
@@ -164,6 +169,7 @@ unsafe extern "system" fn fake_send(
     let addr = *addr;
     SENT.with(|sent| {
         sent.borrow_mut().push(SentPacket {
+            handle: handle as usize,
             bytes,
             outbound: addr.is_outbound(),
             impostor: (addr.flags_bitfield & BIT_IMPOSTOR) != 0,
@@ -344,6 +350,13 @@ impl Fixture {
 
     fn handle(&self) -> *mut c_void {
         FAKE_HANDLE as *mut c_void
+    }
+
+    /// Simulates a live reload: the shared handle moves on while the loop context keeps the handle
+    /// it was started with.
+    fn simulate_handle_reload(&self) {
+        self.shared_net_handle
+            .store(RELOADED_HANDLE, Ordering::Release);
     }
 
     fn relay_port(&self) -> u16 {
@@ -808,6 +821,11 @@ fn t3_direct_syn_without_domain_rules_is_released_unmodified() {
             "D8 pin for {}",
             family.client
         );
+        if family.client.is_ipv4() {
+            let lines = logs_containing(&fx, "Direct pass-through SYN");
+            assert_eq!(lines.len(), 1);
+            assert!(lines[0].1.contains(&format!("-> {PUBLIC_V4}:{HTTPS_PORT}")));
+        }
     }
 }
 
@@ -853,6 +871,13 @@ fn t4_direct_syn_with_domain_rules_on_port_443_is_reflected_as_a_direct_session(
             "D8 pin for {}",
             family.client
         );
+        if family.client.is_ipv4() {
+            let lines = logs_containing(&fx, "Reflecting Direct SYN");
+            assert_eq!(lines.len(), 1);
+            assert!(lines[0].1.contains(&format!(
+                "{CLIENT_V4}:{SRC_PORT} -> {PUBLIC_V4}:{HTTPS_PORT}"
+            )));
+        }
 
         // A port that is neither TLS nor an inspected HTTP port is not reflected.
         take_sent();
@@ -1555,6 +1580,12 @@ fn n3_local_name_discovery_allows_local_names_and_drops_public_and_malformed_one
             fx.run(&mut pkt);
             assert_unmodified(only(take_sent()), &original);
             assert!(blocked_records(&fx).is_empty());
+            // D11: only IPv4 emits the Debug line for an allowed local name. The telemetry keeps
+            // no Debug entries (they only go to tracing), so the IPv4 line cannot be observed
+            // here: only its absence for IPv6 is pinned.
+            if !v4 {
+                assert!(!fx.has_log(&format!("Allowed local {label} query")));
+            }
 
             // Public FQDN: dropped; D11: only IPv4 warns and records a LocalNameGuard block.
             let fx = Fixture::new(|_| {});
@@ -2080,4 +2111,290 @@ fn n12_a_pass_to_a_fake_ip_is_stopped_by_the_egress_guard() {
         .iter()
         .any(|r| r.protocol == TransportProtocol::Tcp
             && r.block_reason == Some(BlockReason::FakeIpEgressGuard)));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Generic dispatch pins: log formats, handles, queues and loop cases
+// ---------------------------------------------------------------------------------------------
+
+/// Log entries whose text contains `needle`.
+fn logs_containing(fx: &Fixture, needle: &str) -> Vec<(LogLevel, String)> {
+    fx.logs()
+        .into_iter()
+        .filter(|(_, msg)| msg.contains(needle))
+        .collect()
+}
+
+#[test]
+fn syn_log_lines_keep_their_family_format() {
+    const SRC_PORT_PROXY: u16 = 40440;
+    const SRC_PORT_BLOCK: u16 = 40441;
+    for family in families() {
+        let v4 = family.client.is_ipv4();
+
+        // Proxy: the Intercepted line.
+        let fx = Fixture::new(|_| {});
+        let mut pkt = syn_packet(family.client, SRC_PORT_PROXY, family.public, HTTPS_PORT);
+        let resolved = fx.voip();
+        fx.dispatch_syn(&mut pkt, resolved);
+        let lines = logs_containing(&fx, "Intercepted");
+        assert_eq!(lines.len(), 1, "one Intercepted line for {}", family.client);
+        let (level, line) = &lines[0];
+        assert_eq!(*level, LogLevel::Info);
+        assert!(line.contains("resolvedVia="));
+        if v4 {
+            assert!(line.contains(&format!("Intercepted SYN PID={PID_VOIP} ")));
+            assert!(line.contains(&format!(
+                "{CLIENT_V4}:{SRC_PORT_PROXY} -> {PUBLIC_V4}:{HTTPS_PORT} [rule=\"{RULE_VOIP_NAME}\"]"
+            )));
+        } else {
+            assert!(line.contains("Intercepted IPv6 SYN PID="));
+            assert!(line.contains(&format!(
+                "[{CLIENT_V6}]:{SRC_PORT_PROXY} -> [{PUBLIC_V6}]:{HTTPS_PORT} [rule="
+            )));
+        }
+
+        // Block: the Blocked line.
+        let fx = Fixture::new(|_| {});
+        let mut pkt = syn_packet(family.client, SRC_PORT_BLOCK, family.public, HTTPS_PORT);
+        let resolved = fx.blocked();
+        fx.dispatch_syn(&mut pkt, resolved);
+        if v4 {
+            let lines = logs_containing(&fx, "Blocked SYN PID=");
+            assert_eq!(lines.len(), 1);
+            assert_eq!(lines[0].0, LogLevel::Warn);
+            assert!(lines[0].1.contains("resolvedVia="));
+            assert!(lines[0].1.contains(&format!(
+                "-> {PUBLIC_V4}:{HTTPS_PORT} [rule=\"{RULE_BLOCKED_NAME}\"]"
+            )));
+        } else {
+            let lines = logs_containing(&fx, "Blocked IPv6 SYN PID=");
+            assert_eq!(lines.len(), 1);
+            assert_eq!(lines[0].0, LogLevel::Warn);
+            assert!(lines[0]
+                .1
+                .contains(&format!("-> [{PUBLIC_V6}]:{HTTPS_PORT} [rule=")));
+            assert!(logs_containing(&fx, "Blocked IPv6 SYN")
+                .iter()
+                .all(|(_, msg)| !msg.contains("resolvedVia")));
+            assert!(logs_containing(&fx, "Blocked SYN PID=").is_empty());
+        }
+    }
+}
+
+#[test]
+fn d7_dot_syn_block_log_line_is_emitted_by_ipv4_only() {
+    const SRC_PORT: u16 = 40442;
+    for family in families() {
+        let fx = Fixture::new(|profile| {
+            profile.security_policy.block_encrypted_dns_bypass = true;
+        });
+        let mut pkt = syn_packet(family.client, SRC_PORT, family.public, DOT_PORT);
+        let resolved = fx.plain();
+        fx.dispatch_syn(&mut pkt, resolved);
+        if family.client.is_ipv4() {
+            let lines = logs_containing(&fx, "Blocked SYN");
+            assert_eq!(lines.len(), 1);
+            assert_eq!(lines[0].0, LogLevel::Warn);
+            assert!(lines[0]
+                .1
+                .contains(&format!("[rule=\"{ENCRYPTED_DNS_POLICY_RULE_NAME}\"]")));
+        } else {
+            assert!(logs_containing(&fx, "Blocked IPv6 SYN").is_empty());
+        }
+    }
+}
+
+#[test]
+fn tcp_53_to_an_excluded_upstream_is_reflected_on_ipv6_only() {
+    const SRC_PORT: u16 = 40443;
+    for family in families() {
+        let fx = Fixture::new(|_| {});
+        fx.ctrl
+            .nat_table
+            .set_upstream_endpoints(vec![(family.public, DNS_PORT)]);
+        let original = syn_packet(family.client, SRC_PORT, family.public, DNS_PORT);
+        let mut pkt = original.clone();
+        let resolved = fx.plain();
+        fx.dispatch_syn(&mut pkt, resolved);
+        let key = flow_key(family.client, SRC_PORT, family.public, DNS_PORT);
+        if family.client.is_ipv6() {
+            assert_reflected(
+                &only(take_sent()),
+                family.client,
+                SRC_PORT,
+                family.public,
+                fx.relay_port(),
+            );
+            assert_eq!(
+                fx.session(&key).expect("session").matched_rule_name,
+                LOCAL_RESOLVER_RULE_NAME
+            );
+        } else {
+            assert_unmodified(only(take_sent()), &original);
+            assert!(fx.session(&key).is_none());
+        }
+    }
+}
+
+#[test]
+fn dot_syn_to_an_excluded_endpoint_passes_unmodified_in_both_families() {
+    const SRC_PORT: u16 = 40444;
+    for family in families() {
+        let fx = Fixture::new(|profile| {
+            profile.security_policy.block_encrypted_dns_bypass = true;
+        });
+        fx.ctrl
+            .nat_table
+            .set_upstream_endpoints(vec![(family.public, DOT_PORT)]);
+        let original = syn_packet(family.client, SRC_PORT, family.public, DOT_PORT);
+        let mut pkt = original.clone();
+        let resolved = fx.plain();
+        fx.dispatch_syn(&mut pkt, resolved);
+        assert_unmodified(only(take_sent()), &original);
+        assert!(fx
+            .session(&flow_key(family.client, SRC_PORT, family.public, DOT_PORT))
+            .is_none());
+        assert!(fx.connections().is_empty());
+    }
+}
+
+#[test]
+fn network_loop_paths_keep_the_handle_they_used_after_a_reload() {
+    const SRC_PORT_BASE: u16 = 40450;
+    for (index, family) in families().into_iter().enumerate() {
+        let ipv6 = family.client.is_ipv6();
+        let src_port = SRC_PORT_BASE + (index * 4) as u16;
+
+        // Resolved general UDP, Direct: injected on the shared handle current at dispatch time.
+        let fx = Fixture::new(|_| {});
+        fx.simulate_handle_reload();
+        fx.own_udp_port(ipv6, src_port, PID_PLAIN);
+        fx.plain();
+        let original = udp_packet(
+            family.client,
+            src_port,
+            family.public,
+            VOIP_PORT,
+            UDP_PAYLOAD,
+        );
+        let mut pkt = original.clone();
+        fx.run(&mut pkt);
+        let sent = only(take_sent());
+        assert_eq!(sent.handle, RELOADED_HANDLE, "general UDP, ipv6={ipv6}");
+        assert_unmodified(sent, &original);
+
+        // DNS fast path: forged reply on the handle of the loop context.
+        let fx = Fixture::new(|_| {});
+        fx.simulate_handle_reload();
+        let mut pkt = udp_packet(
+            family.client,
+            src_port + 1,
+            family.public,
+            DNS_PORT,
+            &dns_query(FAST_NAME),
+        );
+        fx.run(&mut pkt);
+        assert_eq!(only(take_sent()).handle, FAKE_HANDLE, "DNS, ipv6={ipv6}");
+
+        // QUIC reject: ICMP Port Unreachable on the handle of the loop context.
+        let fx = Fixture::new(|profile| {
+            profile.security_policy.block_quic_udp_443 = true;
+        });
+        fx.simulate_handle_reload();
+        let mut pkt = udp_packet(
+            family.client,
+            src_port + 2,
+            family.public,
+            HTTPS_PORT,
+            UDP_PAYLOAD,
+        );
+        fx.run(&mut pkt);
+        assert_eq!(only(take_sent()).handle, FAKE_HANDLE, "QUIC, ipv6={ipv6}");
+
+        // TCP SYN dispatch: released on the handle of the loop context.
+        let fx = Fixture::new(|_| {});
+        fx.simulate_handle_reload();
+        fx.ctrl
+            .nat_table
+            .record_socket_event(SocketKey::new(IPPROTO_TCP, ipv6, src_port + 3), PID_PLAIN);
+        fx.plain();
+        let original = syn_packet(family.client, src_port + 3, family.public, HTTPS_PORT);
+        let mut pkt = original.clone();
+        fx.run(&mut pkt);
+        let sent = only(take_sent());
+        assert_eq!(sent.handle, FAKE_HANDLE, "TCP SYN, ipv6={ipv6}");
+        assert_unmodified(sent, &original);
+    }
+}
+
+#[test]
+fn unresolved_udp_overflow_follows_the_kill_switch() {
+    const SCAN_START: u16 = 40470;
+    let [src_port] = unowned_ports(SCAN_START, ProcessResolver::find_pid_for_udp_port);
+    for family in families() {
+        let v4 = family.client.is_ipv4();
+        for kill_switch in [true, false] {
+            let fx = Fixture::new(|profile| {
+                profile.security_policy.kill_switch_enabled = kill_switch;
+            });
+            let original = udp_packet(
+                family.client,
+                src_port,
+                family.public,
+                VOIP_PORT,
+                UDP_PAYLOAD,
+            );
+            for _ in 0..=UDP_QUEUE_CAPACITY {
+                let mut pkt = original.clone();
+                fx.run(&mut pkt);
+            }
+            let (own_len, other_len) = if v4 {
+                (fx.udp_queue.len(), fx.udp_v6_queue.len())
+            } else {
+                (fx.udp_v6_queue.len(), fx.udp_queue.len())
+            };
+            assert_eq!(own_len, UDP_QUEUE_CAPACITY);
+            assert_eq!(other_len, 0);
+            let nat = &fx.ctrl.nat_table;
+            if kill_switch {
+                assert!(take_sent().is_empty(), "the evicted datagram is dropped");
+                assert_eq!(nat.dropped_unattributed_udp_count(), 1);
+                assert_eq!(nat.reinjected_unattributed_udp_count(), 0);
+            } else {
+                assert_unmodified(only(take_sent()), &original);
+                assert_eq!(nat.reinjected_unattributed_udp_count(), 1);
+                assert_eq!(nat.dropped_unattributed_udp_count(), 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn loop_case_b0_dns_server_syn_with_a_stale_session_passes_and_clears_it() {
+    const SRC_PORT: u16 = 40480;
+    for family in families() {
+        let fx = Fixture::new(|_| {});
+        fx.dns_server();
+        fx.ctrl.nat_table.record_socket_event(
+            SocketKey::new(IPPROTO_TCP, family.client.is_ipv6(), SRC_PORT),
+            PID_DNS_SERVER,
+        );
+        let key = flow_key(family.client, SRC_PORT, family.public, DNS_PORT);
+        fx.ctrl.nat_table.insert_session(session_entry(
+            family.client,
+            SRC_PORT,
+            family.public,
+            DNS_PORT,
+            RuleAction::Direct,
+        ));
+        assert!(fx.session(&key).is_some());
+        let original = syn_packet(family.client, SRC_PORT, family.public, DNS_PORT);
+        let mut pkt = original.clone();
+        fx.run(&mut pkt);
+        assert_unmodified(only(take_sent()), &original);
+        assert!(fx.session(&key).is_none(), "the stale session is removed");
+        assert_eq!((fx.syn_queue.len(), fx.syn_v6_queue.len()), (0, 0));
+        assert!(fx.connections().is_empty());
+    }
 }
