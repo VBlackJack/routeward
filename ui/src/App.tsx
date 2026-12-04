@@ -14,29 +14,8 @@
  * limitations under the License.
  */
 
-import React, {
-  lazy,
-  Suspense,
-  useEffect,
-  useRef,
-  useState
-} from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  Activity,
-  AlertTriangle,
-  BookOpen,
-  Home,
-  Power,
-  RefreshCw,
-  Server,
-  Settings,
-  Shield,
-  ShieldAlert,
-  Sparkles,
-  Terminal,
-  Wand2
-} from 'lucide-react';
 import { UI_CONFIG } from './config/constants';
 import { routewardClient } from './services/ipc';
 import { useThemeForge } from './theme/ThemeForgeContext';
@@ -60,7 +39,24 @@ import {
   CommandPaletteModal,
   NavTabId
 } from './components/CommandPaletteModal';
-import { RouteWardLogo } from './components/RouteWardLogo';
+import { AppHeader } from './components/AppHeader';
+import {
+  AutoStartErrorBanner,
+  DaemonDisconnectedBanner,
+  NotElevatedBanner,
+  ProxyOutageBanner,
+  ServiceNoticeBanner
+} from './components/AppBanners';
+import {
+  DiagnosticExportModal,
+  GlossaryModal,
+  ProcessLauncherModal,
+  QuickSetupWizardModal,
+  ThemeForgeModal
+} from './components/AppLazyModals';
+import { AppStatusBar } from './components/AppStatusBar';
+import { AppTabBar } from './components/AppTabBar';
+import { DropOverlay } from './components/DropOverlay';
 import { ConfirmApplyModal } from './components/ConfirmApplyModal';
 import { ActivitySubtabs } from './components/ActivitySubtabs';
 import { AnalyzerPanel } from './components/AnalyzerPanel';
@@ -68,31 +64,6 @@ import { BlockedView } from './components/BlockedView';
 import { ToastStack } from './components/ToastStack';
 import { useUnblockFlow } from './components/useUnblockFlow';
 
-const ThemeForgeModal = lazy(() =>
-  import('./components/ThemeForgeModal').then((m) => ({
-    default: m.ThemeForgeModal
-  }))
-);
-const ProcessLauncherModal = lazy(() =>
-  import('./components/ProcessLauncherModal').then((m) => ({
-    default: m.ProcessLauncherModal
-  }))
-);
-const QuickSetupWizardModal = lazy(() =>
-  import('./components/QuickSetupWizardModal').then((m) => ({
-    default: m.QuickSetupWizardModal
-  }))
-);
-const GlossaryModal = lazy(() =>
-  import('./components/GlossaryModal').then((m) => ({
-    default: m.GlossaryModal
-  }))
-);
-const DiagnosticExportModal = lazy(() =>
-  import('./components/DiagnosticExportModal').then((m) => ({
-    default: m.DiagnosticExportModal
-  }))
-);
 import { canStartDaemonFromUi } from './services/platform';
 import { useActivityDiagnostics } from './services/useActivityDiagnostics';
 import { useEngineControl } from './services/useEngineControl';
@@ -134,8 +105,6 @@ export const App: React.FC = () => {
   const blockedCount = useRouteWardBlockedCount();
   const fakeIpCount = useRouteWardFakeIpCount();
   const recentKillSwitchFailure = useRouteWardRecentKillSwitchFailure();
-
-  const tabRefs = useRef<Partial<Record<NavTabId, HTMLButtonElement | null>>>({});
 
   const { handleSetLanguage, handleToggleLanguage } = useLocaleSync({ i18n });
   const {
@@ -396,29 +365,6 @@ export const App: React.FC = () => {
     Boolean(outageKey) &&
     outageKey !== outageDismissedForKey;
 
-  const navItems: Array<{
-    id: NavTabId;
-    icon: React.FC<{ className?: string }>;
-  }> = [
-    { id: 'home', icon: Home },
-    { id: 'apps', icon: Shield },
-    { id: 'proxy', icon: Server },
-    { id: 'activity', icon: Activity },
-    { id: 'settings', icon: Settings }
-  ];
-
-  const statusPillClass =
-    health.tone === 'ok'
-      ? 'bg-tf-green/15 text-tf-green border-tf-green/40'
-      : health.tone === 'warn'
-        ? 'bg-tf-orange/15 text-tf-orange border-tf-orange/40'
-        : 'bg-tf-red/15 text-tf-primary border-tf-red/40';
-  const statusDotClass =
-    health.tone === 'ok'
-      ? 'bg-tf-green'
-      : health.tone === 'warn'
-        ? 'bg-tf-orange'
-        : 'bg-tf-red';
   const statusPillText = t(healthTexts.pill, { time: healthTime });
 
   return (
@@ -426,209 +372,41 @@ export const App: React.FC = () => {
       className="relative flex min-h-screen flex-col bg-tf-bg text-tf-primary"
       {...dropZoneHandlers}
     >
-      {draggingFile && (
-        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-6 backdrop-blur-sm">
-          <div className="tf-card flex max-w-md flex-col items-center gap-2 border-2 border-dashed border-tf-accent p-8 text-center shadow-2xl">
-            <Sparkles className="h-8 w-8 text-tf-accent" />
-            <div className="text-base font-bold text-tf-primary">
-              {t('app.dropzone.title')}
-            </div>
-            <p className="text-xs text-tf-secondary">
-              {t('app.dropzone.subtitle')}
-            </p>
-          </div>
-        </div>
-      )}
+      {draggingFile && <DropOverlay />}
       {/* Minimal Header (Logo + Status on Left; Mode, Quick Help, Protection CTA on Right) */}
-      <header className="border-b border-tf-border bg-tf-surface px-6 py-3">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <RouteWardLogo size="md" />
-            <div>
-              <div className="flex items-center gap-2.5">
-                <h1 className="text-base font-bold leading-tight text-tf-primary">
-                  {t('app.header.brand.title')}
-                </h1>
-                <span
-                  className={`flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${statusPillClass}`}
-                >
-                  <span className={`h-1.5 w-1.5 rounded-full ${statusDotClass}`} />
-                  {statusPillText}
-                </span>
-              </div>
-              {experienceMode === 'expert' && (
-                <p className="text-xs text-tf-secondary">
-                  {t('app.header.brand.subtitle')}
-                </p>
-              )}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Simple / Advanced Experience Mode Switcher */}
-            <div
-              className="flex items-center rounded-tf-md border border-tf-border bg-tf-bg p-0.5"
-              title={t('app.experience_mode.tooltip')}
-            >
-              <button
-                type="button"
-                aria-pressed={experienceMode === 'simple'}
-                onClick={() => handleSetExperienceMode('simple')}
-                className={`flex items-center gap-1 rounded-tf-sm px-2.5 py-1 text-xs font-bold transition ${
-                  experienceMode === 'simple'
-                    ? 'bg-tf-green text-tf-bg'
-                    : 'text-tf-secondary hover:text-tf-primary'
-                }`}
-              >
-                <Sparkles className="h-3 w-3" />
-                <span>{t('app.experience_mode.simple')}</span>
-              </button>
-              <button
-                type="button"
-                aria-pressed={experienceMode === 'expert'}
-                onClick={() => handleSetExperienceMode('expert')}
-                className={`flex items-center gap-1 rounded-tf-sm px-2.5 py-1 text-xs font-bold transition ${
-                  experienceMode === 'expert'
-                    ? 'bg-tf-cyan text-tf-bg'
-                    : 'text-tf-secondary hover:text-tf-primary'
-                }`}
-              >
-                <Terminal className="h-3 w-3" />
-                <span>{t('app.experience_mode.expert')}</span>
-              </button>
-            </div>
-
-            {/* Quick Setup Button */}
-            <button
-              type="button"
-              onClick={() => setShowWizardModal(true)}
-              className="tf-surface-alt flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-tf-primary hover:border-tf-accent"
-            >
-              <Wand2 className="h-3.5 w-3.5" />
-              <span>{t('app.help.wizard_button')}</span>
-            </button>
-
-            {experienceMode === 'simple' && (
-              <button
-                type="button"
-                onClick={() => setShowGlossaryModal(true)}
-                className="tf-surface-alt flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-tf-secondary hover:border-tf-accent hover:text-tf-primary"
-              >
-                <BookOpen className="h-3.5 w-3.5 text-tf-accent" />
-                <span>{t('app.help.glossary_button')}</span>
-              </button>
-            )}
-
-            {/* Primary Enable / Pause Protection CTA (hidden on Simple Home where hero CTA leads) */}
-            {!(experienceMode === 'simple' && activeTab === 'home') && (
-              <button
-                type="button"
-                disabled={!diagnostics.daemonConnected || togglingEngine}
-                onClick={() => {
-                  void handleToggleEngine(!isEngineRunning);
-                }}
-                className={`flex items-center gap-2 rounded-tf-md px-3.5 py-1.5 text-xs font-bold transition disabled:cursor-not-allowed disabled:opacity-50 ${
-                  isEngineRunning
-                    ? 'border border-tf-orange bg-tf-orange/15 text-tf-orange hover:bg-tf-orange/25'
-                    : 'bg-tf-green text-tf-bg hover:opacity-90'
-                }`}
-              >
-                <Power className="h-3.5 w-3.5" />
-                {isEngineRunning
-                  ? t('app.header.engine.pause')
-                  : t('app.header.engine.start')}
-              </button>
-            )}
-          </div>
-        </div>
-      </header>
+      <AppHeader
+        experienceMode={experienceMode}
+        activeTab={activeTab}
+        daemonConnected={diagnostics.daemonConnected}
+        togglingEngine={togglingEngine}
+        isEngineRunning={isEngineRunning}
+        healthTone={health.tone}
+        statusPillText={statusPillText}
+        onSetExperienceMode={handleSetExperienceMode}
+        onOpenWizard={() => setShowWizardModal(true)}
+        onOpenGlossary={() => setShowGlossaryModal(true)}
+        onToggleEngine={() => {
+          void handleToggleEngine(!isEngineRunning);
+        }}
+      />
 
       {/* Persistent Daemon Disconnected / Non-Elevated Warning Banner */}
       {!diagnostics.daemonConnected &&
         !(experienceMode === 'simple' && activeTab === 'home') && (
-        <div className="border-b border-tf-red/40 bg-tf-red/15 px-6 py-2.5">
-          <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 text-xs lg:flex-nowrap">
-            <div className="flex items-center gap-2.5 lg:min-w-0 lg:flex-1">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-tf-red" />
-              <div>
-                <span className="font-bold text-tf-red">
-                  {experienceMode === 'simple'
-                    ? t('app.daemon_banner.simple_disconnected_title')
-                    : t('app.daemon_banner.disconnected_title')}
-                </span>{' '}
-                <span className="text-tf-primary">
-                  -{' '}
-                  {experienceMode === 'simple'
-                    ? diagnostics.osName === 'WINDOWS'
-                      ? t('app.daemon_banner.simple_disconnected_desc')
-                      : t('app.daemon_banner.simple_disconnected_non_windows')
-                    : t('app.daemon_banner.disconnected_desc')}
-                </span>
-              </div>
-            </div>
-            <div className="flex shrink-0 flex-wrap items-center gap-2">
-              <span className="rounded bg-tf-red/20 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-tf-primary">
-                {t('app.daemon_banner.reconnecting_badge')}
-              </span>
-              {canStartDaemonFromUi(diagnostics.osName) && (
-                <button
-                  type="button"
-                  disabled={startingDaemon}
-                  onClick={() => {
-                    void handleStartFromHome();
-                  }}
-                  className="tf-btn-accent flex items-center gap-1.5 px-3 py-1 text-xs disabled:opacity-60"
-                >
-                  <Power className="h-3 w-3" />
-                  {startingDaemon
-                    ? t('app.daemon_banner.starting_button')
-                    : t('app.daemon_banner.start_button')}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  void routewardClient.fetchState();
-                }}
-                className="tf-surface-alt flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-tf-primary hover:border-tf-accent"
-              >
-                <RefreshCw className="h-3 w-3" />
-                {t('app.daemon_banner.retry_button')}
-              </button>
-            </div>
-          </div>
-        </div>
+        <DaemonDisconnectedBanner
+          experienceMode={experienceMode}
+          osName={diagnostics.osName}
+          startingDaemon={startingDaemon}
+          onStart={handleStartFromHome}
+        />
       )}
 
       {diagnostics.daemonConnected && !diagnostics.elevatedPrivileges && (
-        <div className="border-b border-tf-orange/40 bg-tf-orange/15 px-6 py-2.5">
-          <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-2.5 text-xs">
-            <ShieldAlert className="h-4 w-4 shrink-0 text-tf-orange" />
-            <div className="min-w-0 flex-1">
-              <span className="font-bold text-tf-orange">
-                {t('app.daemon_banner.not_elevated_title')}
-              </span>{' '}
-              <span className="text-tf-primary">
-                - {t('app.daemon_banner.not_elevated_desc')}
-              </span>
-            </div>
-            {diagnostics.osName === 'WINDOWS' && (
-              <button
-                type="button"
-                disabled={startingDaemon}
-                onClick={() => {
-                  void handleStartDaemon();
-                }}
-                className="tf-btn-accent flex items-center gap-1.5 px-3 py-1 text-xs disabled:opacity-60"
-              >
-                <Power className="h-3 w-3" />
-                {startingDaemon
-                  ? t('app.daemon_banner.starting_button')
-                  : t('app.daemon_banner.not_elevated_button')}
-              </button>
-            )}
-          </div>
-        </div>
+        <NotElevatedBanner
+          osName={diagnostics.osName}
+          startingDaemon={startingDaemon}
+          onStartDaemon={handleStartDaemon}
+        />
       )}
 
       {activeTab === 'home' &&
@@ -636,168 +414,34 @@ export const App: React.FC = () => {
         !diagnostics.running &&
         diagnostics.autoStartErrorKey !== null &&
         i18n.exists(diagnostics.autoStartErrorKey) && (
-          <div
-            role="alert"
-            className="border-b border-tf-red/40 bg-tf-red/15 px-6 py-2.5"
-          >
-            <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 text-xs">
-              <div className="flex items-center gap-2.5">
-                <AlertTriangle className="h-4 w-4 shrink-0 text-tf-red" />
-                <div>
-                  <span className="font-bold text-tf-red">
-                    {t('app.auto_start_error.title')}
-                  </span>{' '}
-                  <span className="text-tf-primary">
-                    - {t(diagnostics.autoStartErrorKey)}
-                  </span>
-                </div>
-              </div>
-              <button
-                type="button"
-                disabled={togglingEngine}
-                onClick={() => {
-                  void handleToggleEngine(true);
-                }}
-                className="tf-btn-accent px-3 py-1 text-xs disabled:opacity-60"
-              >
-                {t('app.auto_start_error.retry')}
-              </button>
-            </div>
-          </div>
+          <AutoStartErrorBanner
+            errorKey={diagnostics.autoStartErrorKey}
+            togglingEngine={togglingEngine}
+            onRetry={() => handleToggleEngine(true)}
+          />
         )}
 
       {showServiceNotice && (
-        <div role="status" className="border-b border-tf-cyan/40 bg-tf-cyan/10 px-6 py-2.5">
-          <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 text-xs">
-            <div>
-              <span className="font-bold text-tf-cyan">
-                {t('app.service_notice.title')}
-              </span>{' '}
-              <span className="text-tf-primary">
-                - {t('app.service_notice.desc')}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowServiceNotice(false)}
-              className="tf-surface-alt px-3 py-1 text-xs font-semibold text-tf-primary hover:border-tf-accent"
-            >
-              {t('app.service_notice.dismiss')}
-            </button>
-          </div>
-        </div>
+        <ServiceNoticeBanner onDismiss={() => setShowServiceNotice(false)} />
       )}
 
       {showProxyOutageBanner && outageKey && (
-        <div
-          role="alert"
-          className="border-b border-tf-orange/50 bg-tf-orange/15 px-6 py-2.5"
-        >
-          <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex items-center gap-2.5">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-tf-orange" />
-              <div>
-                <span className="font-bold text-tf-orange">
-                  {securityPolicy.killSwitchEnabled
-                    ? t('app.outage_banner.title')
-                    : t('app.outage_banner.title_no_killswitch')}
-                </span>{' '}
-                <span className="text-tf-primary">
-                  -{' '}
-                  {securityPolicy.killSwitchEnabled
-                    ? t('app.outage_banner.desc')
-                    : t('app.outage_banner.desc_no_killswitch')}
-                </span>
-              </div>
-            </div>
-            <div className="flex shrink-0 flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  void handleTemporaryPause(UI_CONFIG.OUTAGE_PAUSE_MINUTES);
-                  setOutageDismissedForKey(outageKey);
-                }}
-                className="tf-btn-accent px-3 py-1 text-xs"
-              >
-                {t('app.outage_banner.pause_15m', {
-                  minutes: UI_CONFIG.OUTAGE_PAUSE_MINUTES
-                })}
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('proxy')}
-                className="tf-surface-alt px-2.5 py-1 text-xs font-semibold text-tf-primary hover:border-tf-accent"
-              >
-                {t('app.outage_banner.check_proxy')}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setOutageDismissedForKey(outageKey);
-                  setProxyOutageDetected(false);
-                }}
-                className="rounded px-2 py-1 text-xs text-tf-secondary hover:text-tf-primary"
-              >
-                {t('app.outage_banner.dismiss')}
-              </button>
-            </div>
-          </div>
-        </div>
+        <ProxyOutageBanner
+          killSwitchEnabled={securityPolicy.killSwitchEnabled}
+          onPause={() => {
+            void handleTemporaryPause(UI_CONFIG.OUTAGE_PAUSE_MINUTES);
+            setOutageDismissedForKey(outageKey);
+          }}
+          onCheckProxy={() => setActiveTab('proxy')}
+          onDismiss={() => {
+            setOutageDismissedForKey(outageKey);
+            setProxyOutageDetected(false);
+          }}
+        />
       )}
 
       {/* Navigation Tabs */}
-      <nav className="border-b border-tf-border bg-tf-surface/60 px-6">
-        <div
-          role="tablist"
-          aria-label={t('app.nav.tablist_label')}
-          className="mx-auto flex max-w-7xl gap-1 overflow-x-auto"
-        >
-          {navItems.map(({ id, icon: Icon }, idx) => {
-            const active = activeTab === id;
-            return (
-              <button
-                key={id}
-                ref={(el) => {
-                  tabRefs.current[id] = el;
-                }}
-                type="button"
-                id={`${UI_CONFIG.NAV_TAB_ID_PREFIX}${id}`}
-                role="tab"
-                aria-selected={active}
-                aria-controls={UI_CONFIG.NAV_TABPANEL_ID}
-                tabIndex={active ? 0 : -1}
-                onClick={() => setActiveTab(id)}
-                onKeyDown={(e) => {
-                  let targetIdx: number | null = null;
-                  if (e.key === 'ArrowRight') {
-                    targetIdx = (idx + 1) % navItems.length;
-                  } else if (e.key === 'ArrowLeft') {
-                    targetIdx = (idx - 1 + navItems.length) % navItems.length;
-                  } else if (e.key === 'Home') {
-                    targetIdx = 0;
-                  } else if (e.key === 'End') {
-                    targetIdx = navItems.length - 1;
-                  }
-                  if (targetIdx !== null) {
-                    e.preventDefault();
-                    const nextId = navItems[targetIdx].id;
-                    setActiveTab(nextId);
-                    tabRefs.current[nextId]?.focus();
-                  }
-                }}
-                className={`flex items-center gap-2 border-b-2 px-4 py-3 text-xs font-semibold transition ${
-                  active
-                    ? 'border-tf-accent text-tf-accent'
-                    : 'border-transparent text-tf-secondary hover:text-tf-primary'
-                }`}
-              >
-                <Icon className="h-4 w-4" />
-                <span>{t(`app.nav.${id}.tab`)}</span>
-              </button>
-            );
-          })}
-        </div>
-      </nav>
+      <AppTabBar activeTab={activeTab} onSelectTab={setActiveTab} />
 
       {/* Main Content */}
       <main className="mx-auto w-full max-w-7xl flex-1 p-6">
@@ -1185,48 +829,14 @@ export const App: React.FC = () => {
 
       {/* Persistent Technical Status Bar (Expert Mode only) */}
       {experienceMode === 'expert' && (
-      <footer className="border-t border-tf-border bg-tf-surface px-6 py-2 text-[11px] text-tf-secondary">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-4">
-            <span className="flex items-center gap-1.5 font-mono">
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  isEngineRunning ? 'bg-tf-green' : 'bg-tf-red'
-                }`}
-              />
-              {t('app.statusbar.relay.label')}:{' '}
-              <strong className="text-tf-primary">
-                {diagnostics.relayTcpEndpoint}
-              </strong>
-            </span>
-            <span className="font-mono">
-              {t('app.statusbar.dns.label')}:{' '}
-              <strong className="text-tf-cyan">
-                {diagnostics.fakeIpCidr} ({fakeIpCount})
-              </strong>
-            </span>
-            <span
-              className={`flex items-center gap-1 font-semibold ${
-                securityPolicy.killSwitchEnabled
-                  ? 'text-tf-green'
-                  : 'text-tf-orange'
-              }`}
-            >
-              <ShieldAlert className="h-3.5 w-3.5" />
-              {securityPolicy.killSwitchEnabled
-                ? t('app.statusbar.killswitch.active')
-                : t('app.statusbar.killswitch.inactive')}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-4">
-            <span>{t('app.statusbar.shortcut.hint')}</span>
-            <span className="font-mono text-tf-accent">
-              ThemeForge • {activePalette.displayName}
-            </span>
-          </div>
-        </div>
-      </footer>
+        <AppStatusBar
+          isEngineRunning={isEngineRunning}
+          relayTcpEndpoint={diagnostics.relayTcpEndpoint}
+          fakeIpCidr={diagnostics.fakeIpCidr}
+          fakeIpCount={fakeIpCount}
+          killSwitchEnabled={securityPolicy.killSwitchEnabled}
+          paletteDisplayName={activePalette.displayName}
+        />
       )}
 
       {/* Floating ThemeForge Toasts */}

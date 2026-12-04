@@ -80,7 +80,7 @@ const HEADER_SCAN_LINES: usize = 20;
 /// Locale keys that are built at runtime (for example `t(`app.nav.${id}`)`) and therefore
 /// never appear as complete literals in the sources. Each prefix must stay justified here.
 const DYNAMIC_LOCALE_KEY_PREFIXES: &[&str] = &[
-    // App.tsx: `app.nav.${id}.tab`
+    // AppTabBar.tsx: `app.nav.${id}.tab`
     "app.nav.",
     // BlockedView.tsx, activityWhy.ts: `blocked.reasons.${reason}.title|body` (see blockReason.ts)
     "blocked.reasons.",
