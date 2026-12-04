@@ -14,16 +14,17 @@
  * limitations under the License.
  */
 
-import React, { useId, useRef, useState } from 'react';
+import React, { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { FileCode2, Plus, Sparkles, Upload } from 'lucide-react';
+import { FileCode2, Plus, Sparkles } from 'lucide-react';
 import { SYSTEM_CONSTANTS, UI_CONFIG } from '../config/constants';
-import { generateClientId, routewardClient } from '../services/ipc';
+import { generateClientId } from '../services/ipc';
 import { isWindowsPlatform } from '../services/domain';
 import {
   buildSimpleAppRule,
   resolveSimpleProxyAction
 } from '../services/friendly';
+import { useFoxyProxyImport } from '../services/useFoxyProxyImport';
 import { useRuleEditor } from '../services/useRuleEditor';
 import { useRuleTester } from '../services/useRuleTester';
 import { useSystemAppsPicker } from '../services/useSystemAppsPicker';
@@ -39,7 +40,7 @@ import {
   TransportProtocol
 } from '../types/routeward';
 import type { ExperienceMode } from './QuickSetupWizardModal';
-import { ModalContainer } from './ModalContainer';
+import { FoxyProxyImportModal } from './FoxyProxyImportModal';
 import { RulePresetGallery } from './RulePresetGallery';
 import { RuleEditorModal } from './RuleEditorModal';
 import { RuleSimulatorForm } from './RuleSimulatorForm';
@@ -89,7 +90,6 @@ export const RulesView: React.FC<RulesViewProps> = ({
   const addRuleModalTitleId = useId();
   const foxyModalTitleId = useId();
   const formId = useId();
-  const foxyFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const enabledProxies = proxies.filter((p) => p.enabled);
   const hasEnabledProxy = enabledProxies.length > 0;
@@ -148,11 +148,16 @@ export const RulesView: React.FC<RulesViewProps> = ({
   });
   const { showModal, openCreateRuleModal, openEditRuleModal } = editor;
 
-  // FoxyProxy import modal state
-  const [showFoxyProxyModal, setShowFoxyProxyModal] = useState(false);
-  const [foxyJsonText, setFoxyJsonText] = useState('');
-  const [foxyProcessFilter, setFoxyProcessFilter] = useState('msedge.exe');
-  const [foxySubmitting, setFoxySubmitting] = useState(false);
+  const {
+    showFoxyProxyModal,
+    setShowFoxyProxyModal,
+    foxyJsonText,
+    setFoxyJsonText,
+    foxyProcessFilter,
+    setFoxyProcessFilter,
+    foxySubmitting,
+    handleSubmitFoxyProxy
+  } = useFoxyProxyImport({ onImportFoxyProxy });
 
   const handleSetDetectedAppAction = (
     app: SystemApplicationEntry,
@@ -212,29 +217,6 @@ export const RulesView: React.FC<RulesViewProps> = ({
         protocol: 'any',
         action: { type: pack.actionType }
       });
-    }
-  };
-
-  const handleSubmitFoxyProxy = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!foxyJsonText.trim() || foxySubmitting) return;
-    setFoxySubmitting(true);
-    try {
-      const procs = foxyProcessFilter
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const importer =
-        onImportFoxyProxy ??
-        ((json: string, patterns: string[]) =>
-          routewardClient.importFoxyProxyJson(json, patterns));
-      const res = await importer(foxyJsonText, procs);
-      if (res) {
-        setFoxyJsonText('');
-        setShowFoxyProxyModal(false);
-      }
-    } finally {
-      setFoxySubmitting(false);
     }
   };
 
@@ -451,103 +433,16 @@ export const RulesView: React.FC<RulesViewProps> = ({
 
       {/* Import FoxyProxy JSON Modal */}
       {showFoxyProxyModal && (
-        <ModalContainer
-          labelledBy={foxyModalTitleId}
-          onClose={() => setShowFoxyProxyModal(false)}
-          backdropClassName="bg-black/70 p-4"
-        >
-          <form
-            onSubmit={(e) => {
-              void handleSubmitFoxyProxy(e);
-            }}
-            className="tf-card w-full max-w-lg space-y-4 p-6"
-          >
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <h3
-                  id={foxyModalTitleId}
-                  className="text-base font-bold text-tf-primary"
-                >
-                  {t('rules.modal.foxyproxy.title')}
-                </h3>
-                <p className="mt-1 text-xs text-tf-secondary">
-                  {t('rules.modal.foxyproxy.subtitle')}
-                </p>
-              </div>
-              <input name="foxyproxy-file"
-                ref={foxyFileInputRef}
-                type="file"
-                accept="application/json,.json"
-                className="hidden"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) {
-                    const reader = new FileReader();
-                    reader.onload = () => {
-                      if (typeof reader.result === 'string') {
-                        setFoxyJsonText(reader.result);
-                      }
-                    };
-                    reader.readAsText(file);
-                  }
-                  e.target.value = '';
-                }}
-              />
-              <button
-                type="button"
-                onClick={() => foxyFileInputRef.current?.click()}
-                className="tf-surface-alt flex shrink-0 items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-tf-cyan hover:border-tf-cyan"
-              >
-                <Upload className="h-3.5 w-3.5" />
-                {t('rules.modal.foxyproxy.load_file')}
-              </button>
-            </div>
-
-            <div>
-              <label
-                htmlFor="foxyproxy-process-filter"
-                className="block text-xs text-tf-secondary"
-              >
-                {t('rules.modal.foxyproxy.process_label')}
-              </label>
-              <input
-                id="foxyproxy-process-filter"
-                type="text"
-                value={foxyProcessFilter}
-                onChange={(e) => setFoxyProcessFilter(e.target.value)}
-                placeholder={t('rules.modal.foxyproxy.process_placeholder')}
-                className="tf-input mt-1 w-full px-3 py-1.5 text-sm font-mono"
-              />
-            </div>
-
-            <textarea name="foxyproxy-json"
-              rows={6}
-              required
-              aria-label={t('rules.modal.foxyproxy.title')}
-              value={foxyJsonText}
-              onChange={(e) => setFoxyJsonText(e.target.value)}
-              placeholder={t('rules.modal.foxyproxy.json_placeholder')}
-              className="tf-input w-full p-3 font-mono text-xs"
-            />
-
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowFoxyProxyModal(false)}
-                className="tf-surface-alt px-4 py-1.5 text-xs text-tf-secondary"
-              >
-                {t('rules.modal.foxyproxy.cancel')}
-              </button>
-              <button
-                type="submit"
-                disabled={foxySubmitting}
-                className="tf-btn-accent px-4 py-1.5 text-xs disabled:opacity-60"
-              >
-                {t('rules.modal.foxyproxy.submit')}
-              </button>
-            </div>
-          </form>
-        </ModalContainer>
+        <FoxyProxyImportModal
+          foxyModalTitleId={foxyModalTitleId}
+          setShowFoxyProxyModal={setShowFoxyProxyModal}
+          foxyJsonText={foxyJsonText}
+          setFoxyJsonText={setFoxyJsonText}
+          foxyProcessFilter={foxyProcessFilter}
+          setFoxyProcessFilter={setFoxyProcessFilter}
+          foxySubmitting={foxySubmitting}
+          handleSubmitFoxyProxy={handleSubmitFoxyProxy}
+        />
       )}
     </div>
   );
