@@ -125,6 +125,32 @@ describe('Reset to defaults safety backup', () => {
     ).toBeInTheDocument();
   });
 
+  it('gives the backup a unique name when the stamped name already exists', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 11, 4, 9, 5, 7));
+    try {
+      vi.spyOn(routewardClient, 'getDiagnostics').mockReturnValue(diagnostics(true));
+      const stampedName = i18n.t('app.toast.profile.reset_backup_name', {
+        stamp: '2026-12-04 09:05:07'
+      });
+      vi.spyOn(routewardClient, 'listNamedProfiles').mockResolvedValue([
+        { profileId: 'b1', name: stampedName, proxyCount: 0, ruleCount: 0, active: false },
+        { profileId: 'b2', name: `${stampedName} 2`, proxyCount: 0, ruleCount: 0, active: false }
+      ]);
+      const save = vi
+        .spyOn(routewardClient, 'saveNamedProfile')
+        .mockResolvedValue([] as never);
+      vi.spyOn(routewardClient, 'importProfileJson').mockResolvedValue(undefined as never);
+      renderSettings();
+      await armAndConfirm();
+
+      await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+      expect(save.mock.calls[0][1]).toBe(`${stampedName} 3`);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('disables the reset button with a visible reason while the daemon is disconnected', async () => {
     vi.spyOn(routewardClient, 'getDiagnostics').mockReturnValue(diagnostics(false));
     const importProfile = vi.spyOn(routewardClient, 'importProfileJson');

@@ -795,7 +795,7 @@ export const RulesView: React.FC<RulesViewProps> = ({
                 className="tf-surface-alt flex flex-col justify-between space-y-3 p-4"
               >
                 <div className="flex items-start gap-3">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-tf-md bg-tf-accent/15 text-tf-primary">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-tf-md bg-tf-accent/15 text-tf-accent tf-icon-only">
                     <Icon className="h-5 w-5" />
                   </div>
                   <div className="min-w-0 flex-1">
@@ -1281,7 +1281,7 @@ export const RulesView: React.FC<RulesViewProps> = ({
                         <button
                           type="button"
                           onClick={() => openEditRuleModal(rule)}
-                          className="rounded p-1.5 text-tf-secondary hover:bg-tf-surface-alt hover:text-tf-primary"
+                          className="rounded p-1.5 text-tf-secondary hover:bg-tf-surface-alt hover:text-tf-primary tf-icon-only"
                           title={t('rules.table.controls.edit')}
                           aria-label={`${t('rules.table.controls.edit')}: ${rule.name}`}
                         >
@@ -1418,7 +1418,7 @@ export const RulesView: React.FC<RulesViewProps> = ({
                         <button
                           type="button"
                           onClick={() => openEditRuleModal(rule)}
-                          className="rounded p-1.5 text-tf-secondary hover:bg-tf-surface-alt hover:text-tf-primary"
+                          className="rounded p-1.5 text-tf-secondary hover:bg-tf-surface-alt hover:text-tf-primary tf-icon-only"
                           title={t('rules.table.controls.edit')}
                           aria-label={`${t('rules.table.controls.edit')}: ${rule.name}`}
                         >

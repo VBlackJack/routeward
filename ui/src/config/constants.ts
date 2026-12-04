@@ -27,6 +27,14 @@ const IP_CHECK_URL = 'https://api.ipify.org?format=json';
 export const UI_CONFIG = {
   DEFAULT_LOCALE: 'fr',
   SUPPORTED_LOCALES: ['fr', 'en'] as const,
+  RESET_BACKUP: {
+    /** Zero-pad width of each date/time field in the backup stamp. */
+    STAMP_FIELD_PAD_WIDTH: 2,
+    /** First numeric suffix tried when the stamped name already exists. */
+    FIRST_COLLISION_SUFFIX: 2,
+    /** Upper bound of suffix attempts before giving up on uniqueness. */
+    MAX_COLLISION_SUFFIX: 1000
+  },
   STORAGE_KEYS: {
     THEME: 'routeward_tf_theme',
     ACCENT: 'routeward_tf_accent',

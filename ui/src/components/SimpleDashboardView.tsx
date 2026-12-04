@@ -580,7 +580,7 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
                   key={idx}
                   type="button"
                   onClick={item.onClick}
-                  className="flex items-center gap-2 rounded-tf-md border border-tf-border bg-tf-surface-alt px-3 py-2 text-left text-xs font-semibold text-tf-primary transition hover:border-tf-accent hover:text-tf-primary"
+                  className="flex items-center gap-2 rounded-tf-md border border-tf-border bg-tf-surface-alt px-3 py-2 text-left text-xs font-semibold text-tf-primary transition hover:border-tf-accent"
                 >
                   <Circle className="h-4 w-4 shrink-0 text-tf-accent" />
                   <span>

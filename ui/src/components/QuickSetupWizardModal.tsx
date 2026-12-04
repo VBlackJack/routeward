@@ -523,7 +523,7 @@ export const QuickSetupWizardModal: React.FC<QuickSetupWizardModalProps> = ({
         {/* Header */}
         <div className="flex items-start justify-between border-b border-tf-border pb-4">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-tf-lg bg-tf-accent/20 text-tf-primary">
+            <div className="flex h-10 w-10 items-center justify-center rounded-tf-lg bg-tf-accent/20 text-tf-accent tf-icon-only">
               <Wand2 className="h-5 w-5" />
             </div>
             <div>

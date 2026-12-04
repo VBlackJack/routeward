@@ -688,8 +688,26 @@ export const App: React.FC = () => {
       return;
     }
     const now = new Date();
-    const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-    const backupName = t('app.toast.profile.reset_backup_name', { stamp });
+    const pad = (value: number) =>
+      String(value).padStart(UI_CONFIG.RESET_BACKUP.STAMP_FIELD_PAD_WIDTH, '0');
+    const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+    const baseName = t('app.toast.profile.reset_backup_name', { stamp });
+    let takenNames = new Set<string>();
+    try {
+      const existingProfiles = await routewardClient.listNamedProfiles();
+      takenNames = new Set(existingProfiles.map((p) => p.name.trim().toLowerCase()));
+    } catch (err) {
+      console.warn('RouteWard profile list before reset failed', err);
+    }
+    let backupName = baseName;
+    for (
+      let suffix = UI_CONFIG.RESET_BACKUP.FIRST_COLLISION_SUFFIX;
+      takenNames.has(backupName.toLowerCase()) &&
+      suffix <= UI_CONFIG.RESET_BACKUP.MAX_COLLISION_SUFFIX;
+      suffix += 1
+    ) {
+      backupName = `${baseName} ${suffix}`;
+    }
     // The backup must succeed before anything is overwritten.
     try {
       await routewardClient.saveNamedProfile(undefined, backupName);

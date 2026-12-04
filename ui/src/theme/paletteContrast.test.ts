@@ -20,8 +20,16 @@ import { describe, expect, it } from 'vitest';
 import { THEMEFORGE_CATALOG_DATA } from '../config/constants';
 import { TF_COLOR_VARIABLES } from './tfColors';
 
-/** Minimum WCAG contrast ratio for normal text (AA). */
+/** Minimum WCAG 1.4.3 contrast ratio for normal text (AA). */
 const MIN_CONTRAST = 4.5;
+/** Minimum WCAG 1.4.11 contrast ratio for non-text graphics such as icons. */
+const MIN_GRAPHIC_CONTRAST = 3;
+/**
+ * Marker class put on elements that hold only an icon (no readable text). It carries no style;
+ * the scan applies the 1.4.11 graphic threshold to every color class in the same class string,
+ * hover variants included. Keep it off any element that shows text.
+ */
+const ICON_ONLY_MARKER = 'tf-icon-only';
 const FULL_ALPHA_PERCENT = 100;
 const HEX_BASE = 16;
 const CHANNEL_MAX = 255;
@@ -101,6 +109,8 @@ interface ClassGroup {
   bgs: ColorRef[];
   /** Explicit opaque base backgrounds in the group (component classes included). */
   bases: string[];
+  /** True when the class string carries the icon-only marker. */
+  iconOnly: boolean;
 }
 
 const BASE_CLASSES: Record<string, string> = {
@@ -116,7 +126,13 @@ const collectGroups = (): ClassGroup[] => {
     for (const match of source.matchAll(CLASS_CHUNK)) {
       const tokens = match[0].split(/\s+/).filter((t) => t.includes('tf-'));
       if (tokens.length === 0) continue;
-      const group: ClassGroup = { file, texts: [], bgs: [], bases: [] };
+      const group: ClassGroup = {
+        file,
+        texts: [],
+        bgs: [],
+        bases: [],
+        iconOnly: tokens.includes(ICON_ONLY_MARKER)
+      };
       for (const raw of tokens) {
         const token = raw.replace(TOKEN_STRIP_VARIANTS, '');
         const text = TEXT_TOKEN.exec(token);
@@ -150,6 +166,8 @@ const DEFAULT_PARENTS = ['surface', 'bg'];
 interface Failure {
   palette: string;
   pair: string;
+  /** Lowest contrast ratio seen for the pair. */
+  ratio: number;
   /** Source files that use the pair, to point at what to change. */
   files: string[];
 }
@@ -184,18 +202,22 @@ const computeFailures = (): Failure[] => {
           for (const text of group.texts) {
             for (const bg of backgrounds) {
               const fg = blend(resolve(palette, text.name, accent), bg.rgb, text.percent);
-              if (contrast(fg, bg.rgb) < MIN_CONTRAST) {
+              const ratio = contrast(fg, bg.rgb);
+              const threshold = group.iconOnly ? MIN_GRAPHIC_CONTRAST : MIN_CONTRAST;
+              if (ratio < threshold) {
                 const accentNote =
                   text.name === 'accent' || bg.label.startsWith('accent')
                     ? ` [accent ${accent}]`
                     : '';
-                const pair = `text-${text.name}/${text.percent} on ${bg.label}${accentNote}`;
+                const kind = group.iconOnly ? ' (icon)' : '';
+                const pair = `text-${text.name}/${text.percent} on ${bg.label}${accentNote}${kind}`;
                 const key = `${palette.name}|${pair}`;
                 const known = failures.get(key);
                 if (known) {
                   if (!known.files.includes(group.file)) known.files.push(group.file);
+                  known.ratio = Math.min(known.ratio, ratio);
                 } else {
-                  failures.set(key, { palette: palette.name, pair, files: [group.file] });
+                  failures.set(key, { palette: palette.name, pair, ratio, files: [group.file] });
                 }
               }
             }
@@ -214,25 +236,190 @@ const findFailures = (): Failure[] => {
 };
 
 const DEFAULT_PALETTES = new Set(['Drakul', 'Dracula']);
-const TINT_MARKER = ' over ';
+
+/** One failing pair with the lowest ratio accepted in each non-default palette. */
+interface ExemptedPair {
+  pair: string;
+  floors: Record<string, number>;
+}
 
 /**
- * Opaque pairs that stay below AA in palettes other than the two defaults. They come from the
- * 2026-12-04 audit (I8) and need a palette decision, not a component change: every other
- * opaque failure fails the test.
+ * Pairs that stay below their threshold in palettes other than the two defaults, measured for
+ * the audit 2026-12-04 (the stored number is the ratio, floored to two decimals). They are
+ * tinted badge text (text-orange, text-green, text-cyan on a 10 to 30 percent tint of the
+ * same color) and a few opaque pairs on surface-alt. Fixing them needs a palette decision, not
+ * a component change. Every failure that is not listed here fails the test, a listed pair
+ * that no longer fails is reported as stale, and a listed pair may not get worse than its floor.
  */
-const KNOWN_PALETTE_EXEMPTIONS: Pick<Failure, 'palette' | 'pair'>[] = [
-  { palette: 'Cinder', pair: 'text-orange/100 on surface-alt' },
-  { palette: 'Bracken', pair: 'text-orange/100 on surface-alt' },
-  { palette: 'Tarn', pair: 'text-orange/100 on surface-alt' },
-  { palette: 'Wormwood', pair: 'text-orange/100 on surface-alt' },
-  { palette: 'Parchment', pair: 'text-cyan/100 on surface-alt' },
-  { palette: 'Parchment', pair: 'text-green/100 on surface-alt' },
-  { palette: 'Folio', pair: 'text-cyan/100 on surface-alt' },
-  { palette: 'Folio', pair: 'text-green/100 on surface-alt' }
+const KNOWN_PALETTE_EXEMPTIONS: ExemptedPair[] = [
+  {
+    pair: 'text-green/100 on green/15 over surface',
+    floors: {
+      Parchment: 4.13, Folio: 4.08
+    }
+  },
+  {
+    pair: 'text-green/100 on green/15 over bg',
+    floors: {
+      Parchment: 4.13, Folio: 4.08
+    }
+  },
+  {
+    pair: 'text-orange/100 on orange/25 over surface',
+    floors: {
+      Striga: 3.91, Cinder: 3.71, Bracken: 3.79, Tarn: 3.80, Mortis: 3.89, Slate: 4.01,
+      Voivode: 4.02, Carmilla: 3.95, Whitby: 3.94, Vesper: 3.95, Parchment: 3.93, Folio: 3.90,
+      Wormwood: 3.81, Sconce: 3.89
+    }
+  },
+  {
+    pair: 'text-orange/100 on orange/25 over bg',
+    floors: {
+      Striga: 3.91, Cinder: 3.71, Bracken: 3.79, Tarn: 3.80, Mortis: 3.89, Slate: 4.01,
+      Voivode: 4.02, Carmilla: 3.95, Whitby: 3.94, Vesper: 3.95, Parchment: 3.93, Folio: 3.90,
+      Wormwood: 3.81, Sconce: 3.89
+    }
+  },
+  {
+    pair: 'text-orange/100 on surface-alt',
+    floors: {
+      Cinder: 4.44, Bracken: 4.45, Tarn: 4.43, Wormwood: 4.44
+    }
+  },
+  {
+    pair: 'text-cyan/100 on surface-alt',
+    floors: {
+      Parchment: 4.47, Folio: 4.33
+    }
+  },
+  {
+    pair: 'text-green/100 on surface-alt',
+    floors: {
+      Parchment: 4.33, Folio: 4.20
+    }
+  },
+  {
+    pair: 'text-green/100 on green/20 over surface',
+    floors: {
+      Parchment: 3.81, Folio: 3.80
+    }
+  },
+  {
+    pair: 'text-green/100 on green/20 over bg',
+    floors: {
+      Parchment: 3.81, Folio: 3.80
+    }
+  },
+  {
+    pair: 'text-orange/100 on orange/20 over surface',
+    floors: {
+      Striga: 4.34, Cinder: 4.12, Bracken: 4.17, Tarn: 4.17, Mortis: 4.26, Slate: 4.44,
+      Voivode: 4.47, Carmilla: 4.37, Whitby: 4.36, Vesper: 4.38, Parchment: 4.24, Folio: 4.20,
+      Wormwood: 4.18, Sconce: 4.30
+    }
+  },
+  {
+    pair: 'text-orange/100 on orange/20 over bg',
+    floors: {
+      Striga: 4.34, Cinder: 4.12, Bracken: 4.17, Tarn: 4.17, Mortis: 4.26, Slate: 4.44,
+      Voivode: 4.47, Carmilla: 4.37, Whitby: 4.36, Vesper: 4.38, Parchment: 4.24, Folio: 4.20,
+      Wormwood: 4.18, Sconce: 4.30
+    }
+  },
+  {
+    pair: 'text-cyan/100 on cyan/20 over surface',
+    floors: {
+      Cinder: 4.45, Bracken: 4.43, Tarn: 4.42, Parchment: 3.95, Folio: 3.91, Wormwood: 4.43
+    }
+  },
+  {
+    pair: 'text-cyan/100 on cyan/20 over bg',
+    floors: {
+      Cinder: 4.45, Bracken: 4.43, Tarn: 4.42, Parchment: 3.95, Folio: 3.91, Wormwood: 4.43
+    }
+  },
+  {
+    pair: 'text-cyan/100 on cyan/25 over surface',
+    floors: {
+      Striga: 4.24, Cinder: 3.98, Bracken: 4.03, Tarn: 4.00, Mortis: 4.10, Slate: 4.25,
+      Voivode: 4.29, Carmilla: 4.26, Whitby: 4.26, Vesper: 4.28, Parchment: 3.66, Folio: 3.65,
+      Wormwood: 4.01, Sconce: 4.13
+    }
+  },
+  {
+    pair: 'text-cyan/100 on cyan/25 over bg',
+    floors: {
+      Striga: 4.24, Cinder: 3.98, Bracken: 4.03, Tarn: 4.00, Mortis: 4.10, Slate: 4.25,
+      Voivode: 4.29, Carmilla: 4.26, Whitby: 4.26, Vesper: 4.28, Parchment: 3.66, Folio: 3.65,
+      Wormwood: 4.01, Sconce: 4.13
+    }
+  },
+  {
+    pair: 'text-cyan/100 on cyan/15 over surface',
+    floors: {
+      Parchment: 4.23, Folio: 4.22
+    }
+  },
+  {
+    pair: 'text-cyan/100 on cyan/15 over bg',
+    floors: {
+      Parchment: 4.23, Folio: 4.22
+    }
+  },
+  {
+    pair: 'text-green/100 on green/25 over surface',
+    floors: {
+      Striga: 4.32, Cinder: 4.10, Bracken: 4.09, Tarn: 4.08, Mortis: 4.18, Slate: 4.35,
+      Voivode: 4.45, Carmilla: 4.41, Whitby: 4.41, Vesper: 4.42, Parchment: 3.55, Folio: 3.54,
+      Wormwood: 4.06, Sconce: 4.26
+    }
+  },
+  {
+    pair: 'text-green/100 on green/25 over bg',
+    floors: {
+      Striga: 4.32, Cinder: 4.10, Bracken: 4.09, Tarn: 4.08, Mortis: 4.18, Slate: 4.35,
+      Voivode: 4.45, Carmilla: 4.41, Whitby: 4.41, Vesper: 4.42, Parchment: 3.55, Folio: 3.54,
+      Wormwood: 4.06, Sconce: 4.26
+    }
+  },
+  {
+    pair: 'text-green/100 on green/30 over surface',
+    floors: {
+      Striga: 3.89, Cinder: 3.69, Bracken: 3.67, Tarn: 3.67, Mortis: 3.76, Slate: 3.91,
+      Voivode: 3.95, Carmilla: 3.93, Whitby: 3.93, Vesper: 3.93, Parchment: 3.29, Folio: 3.26,
+      Wormwood: 3.69, Sconce: 3.84
+    }
+  },
+  {
+    pair: 'text-green/100 on green/30 over bg',
+    floors: {
+      Striga: 3.89, Cinder: 3.69, Bracken: 3.67, Tarn: 3.67, Mortis: 3.76, Slate: 3.91,
+      Voivode: 3.95, Carmilla: 3.93, Whitby: 3.93, Vesper: 3.93, Parchment: 3.29, Folio: 3.26,
+      Wormwood: 3.69, Sconce: 3.84
+    }
+  },
+  {
+    pair: 'text-green/100 on green/10 over surface',
+    floors: {
+      Parchment: 4.42, Folio: 4.37
+    }
+  },
+  {
+    pair: 'text-green/100 on green/10 over bg',
+    floors: {
+      Parchment: 4.42, Folio: 4.37
+    }
+  }
 ];
 
-const label = (f: Failure): string => `${f.palette}: ${f.pair} (${f.files.join(', ')})`;
+const exemptionFloors = new Map<string, number>(
+  KNOWN_PALETTE_EXEMPTIONS.flatMap(({ pair, floors }) =>
+    Object.entries(floors).map(([palette, floor]): [string, number] => [`${palette}|${pair}`, floor])
+  )
+);
+
+const label = (f: Failure): string =>
+  `${f.palette}: ${f.pair} ratio ${f.ratio.toFixed(2)} (${f.files.join(', ')})`;
 
 describe('palette contrast of the pairs used by the components', () => {
   it('scans the component sources', () => {
@@ -246,18 +433,31 @@ describe('palette contrast of the pairs used by the components', () => {
     expect(failing.map(label)).toEqual([]);
   });
 
-  it('keeps opaque pairs at 4.5:1 in every palette except the exempted ones', () => {
-    const exempt = new Set(KNOWN_PALETTE_EXEMPTIONS.map((f) => `${f.palette}|${f.pair}`));
+  it('keeps every pair at its threshold in every palette except the exempted ones', () => {
     const failing = findFailures().filter(
-      (f) => !f.pair.includes(TINT_MARKER) && !exempt.has(`${f.palette}|${f.pair}`)
+      (f) => !exemptionFloors.has(`${f.palette}|${f.pair}`)
     );
     expect(failing.map(label)).toEqual([]);
   });
 
+  it('never lets an exempted pair get worse than its recorded floor', () => {
+    const worse = findFailures().filter((f) => {
+      const floor = exemptionFloors.get(`${f.palette}|${f.pair}`);
+      return floor !== undefined && f.ratio < floor;
+    });
+    expect(worse.map(label)).toEqual([]);
+  });
+
   it('lists only exemptions that still fail', () => {
     const failing = new Set(findFailures().map((f) => `${f.palette}|${f.pair}`));
-    for (const e of KNOWN_PALETTE_EXEMPTIONS) {
-      expect(failing.has(`${e.palette}|${e.pair}`), `${e.palette} ${e.pair}`).toBe(true);
+    for (const key of exemptionFloors.keys()) {
+      expect(failing.has(key), `stale exemption ${key}`).toBe(true);
+    }
+  });
+
+  it('exempts nothing in the default palettes', () => {
+    for (const key of exemptionFloors.keys()) {
+      expect(DEFAULT_PALETTES.has(key.split('|')[0]), key).toBe(false);
     }
   });
 });

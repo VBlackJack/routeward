@@ -426,7 +426,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
     const shouldSendNewPassword =
       (replacingPassword || passwordNeedsReentry) && password.length > 0;
     const authPayload =
-      cleanUser || shouldSendNewPassword || existingHasPassword
+      cleanUser || shouldSendNewPassword
         ? {
             username: cleanUser,
             ...(shouldSendNewPassword ? { password } : {}),

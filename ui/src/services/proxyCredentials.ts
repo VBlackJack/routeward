@@ -27,6 +27,23 @@ export interface ProxyEndpointFields {
   username: string;
 }
 
+function normalizeSni(value: string | null | undefined): string | null {
+  const trimmed = (value ?? '').trim().toLowerCase();
+  return trimmed === '' ? null : trimmed;
+}
+
+/** The SNI the daemon actually presents: only with TLS, falling back to the host. */
+function effectiveSni(fields: {
+  tls: boolean;
+  sni?: string | null;
+  host: string;
+}): string | null {
+  if (!fields.tls) {
+    return null;
+  }
+  return normalizeSni(fields.sni) ?? normalizeSni(fields.host);
+}
+
 /**
  * True when an edit moves a proxy that has a stored password to another endpoint or identity.
  * The daemon drops the stored password in that case, so the person must type it again.
@@ -38,13 +55,17 @@ export function storedPasswordNeedsReentry(
   if (!existing || !existing.auth?.hasPassword) {
     return false;
   }
+  // Clearing the username removes the credentials, so there is no password left to protect.
+  if (next.username === '') {
+    return false;
+  }
   return (
     existing.protocol !== next.protocol ||
     existing.host !== next.host ||
     existing.port !== next.port ||
     existing.tls !== next.tls ||
     Boolean(existing.tlsSkipVerify) !== next.tlsSkipVerify ||
-    (existing.sni ?? null) !== next.sni ||
+    effectiveSni(existing) !== effectiveSni(next) ||
     (existing.auth.username ?? '') !== next.username
   );
 }

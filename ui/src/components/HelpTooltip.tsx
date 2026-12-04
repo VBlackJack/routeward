@@ -62,7 +62,7 @@ export const HelpTooltip: React.FC<HelpTooltipProps> = ({ text }) => {
             close();
           }
         }}
-        className="inline-flex h-6 w-6 items-center justify-center rounded-full text-tf-secondary transition hover:bg-tf-surface-alt hover:text-tf-primary"
+        className="inline-flex h-6 w-6 items-center justify-center rounded-full text-tf-secondary transition hover:bg-tf-surface-alt hover:text-tf-primary tf-icon-only"
         aria-label={text}
         aria-expanded={open}
         aria-describedby={open ? tooltipId : undefined}
