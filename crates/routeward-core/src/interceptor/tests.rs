@@ -1382,8 +1382,7 @@ async fn live_profile_replacement_reapplies_interception_and_flushes_dns_cache_o
 }
 
 #[tokio::test]
-async fn forward_udp_datagram_evaluates_rules_per_datagram_and_enforces_fragmentation_and_kill_switch(
-) {
+async fn forward_udp_datagram_evaluates_rules_per_datagram_across_proxy_and_direct() {
     use crate::config::{PortRange, ProxyProtocol, RoutingRule, RuleAction, TransportProtocol};
     use crate::proxy::udp::{decode_socks5_udp_datagram, encode_socks5_udp_datagram};
 
@@ -1540,7 +1539,6 @@ async fn forward_udp_datagram_evaluates_rules_per_datagram_and_enforces_fragment
             4242,
             &proxied_target,
             b"hello-proxy",
-            false,
         )
         .await
         .expect("proxied datagram should succeed");
@@ -1559,41 +1557,15 @@ async fn forward_udp_datagram_evaluates_rules_per_datagram_and_enforces_fragment
             4242,
             &direct_target,
             b"hello-direct",
-            false,
         )
         .await
         .expect("direct datagram should succeed");
     assert_eq!(reply2, b"DIRECT:hello-direct");
 
-    // Fragmented datagram whose rule is Proxy -> Blocked when Kill-Switch is active, counter incremented
-    let frag_proxy_res = controller
-        .forward_udp_datagram(
-            client_sock,
-            "udp-client",
-            Some("/bin/udp-client"),
-            4242,
-            &proxied_target,
-            b"frag-proxy",
-            true,
-        )
-        .await;
-    assert!(frag_proxy_res.is_err());
-    assert_eq!(controller.fragmented_udp_drop_count(), 1);
-
-    // Fragmented datagram whose rule is Direct -> Passes
-    let frag_direct_reply = controller
-        .forward_udp_datagram(
-            client_sock,
-            "udp-client",
-            Some("/bin/udp-client"),
-            4242,
-            &direct_target,
-            b"frag-direct",
-            true,
-        )
-        .await
-        .expect("fragmented direct datagram should pass");
-    assert_eq!(frag_direct_reply, b"DIRECT:frag-direct");
+    // Fragment handling (verdict per fragment train, Kill-Switch drop of proxied fragments, counter)
+    // lives in `windivert/fragments.rs` and is covered by its own tests there; datagrams that reach
+    // `forward_udp_datagram` are never fragmented, so the drop counter must stay untouched.
+    assert_eq!(controller.fragmented_udp_drop_count(), 0);
 }
 
 #[tokio::test]
@@ -1674,7 +1646,6 @@ async fn udp_direct_fake_ip_resolves_real_ip_and_reinjects_reply_from_fake_ip() 
             4016,
             &target,
             b"ntp-probe",
-            false,
         )
         .await
         .expect("Direct UDP toward Fake-IP must resolve real IP and return reply");
@@ -1761,7 +1732,6 @@ async fn udp_direct_fake_ip_resolution_failure_with_killswitch_blocks_and_never_
             4016,
             &target,
             b"ntp-probe",
-            false,
         )
         .await;
 
@@ -1843,7 +1813,6 @@ async fn final_anti_fake_ip_egress_guard_blocks_tcp_and_udp_on_both_backends() {
             1234,
             &Socks5UdpTarget::Ipv4(unmapped_fake_udp, 123),
             b"probe",
-            false,
         )
         .await;
     assert!(
@@ -1896,8 +1865,13 @@ async fn final_anti_fake_ip_egress_guard_blocks_tcp_and_udp_on_both_backends() {
     .expect_err("Nftables send_raw_ipv4_udp_packet must reject Fake-IP destination");
     assert_eq!(nft_raw_err.kind(), std::io::ErrorKind::PermissionDenied);
 
-    let nft_ruleset =
-        NftablesInterceptor::build_nft_table_ruleset("routeward", "output", 21079, 10810, &[]);
+    let nft_ruleset = crate::interceptor::nftables::TestRulesetParams::from_embedded()
+        .ipv4_ruleset(
+            true,
+            true,
+            &[],
+            crate::interceptor::nftables::default_fake_ip_net(),
+        );
     assert!(nft_ruleset.contains("meta mark 21079 ip daddr 198.18.0.0/15 drop"));
     assert!(nft_ruleset.contains("meta mark != 21080 ip daddr 198.18.0.0/15 drop"));
 
@@ -2085,7 +2059,6 @@ async fn ipv6_dual_stack_transparent_tcp_and_udp_interception() {
             9002,
             &Socks5UdpTarget::Ipv6(Ipv6Addr::LOCALHOST, echo_port),
             b"PING_V6",
-            false,
         )
         .await
         .expect("IPv6 Direct UDP forward must succeed");
@@ -2386,4 +2359,54 @@ async fn windows_udp_listeners_refuse_a_second_local_binder() {
         std::net::UdpSocket::bind(("::1", v6_port)).is_err(),
         "a second local process must not be able to bind the daemon IPv6 UDP port"
     );
+}
+
+#[tokio::test]
+async fn test_all_proxies_probes_concurrently_and_keeps_profile_order() {
+    // Each fake proxy accepts, stays silent for a fixed delay, then closes: the SOCKS5 handshake
+    // fails once the delay elapses. Delays shrink along the profile order so a completion-order
+    // result would come back reversed. Overlap is proven by the peak number of connections held
+    // open at once, not by wall-clock time.
+    const SILENT_DELAYS_MS: [u64; 3] = [600, 400, 200];
+    const MIN_CONCURRENT_PROBES: usize = 2;
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let peak_in_flight = Arc::new(AtomicUsize::new(0));
+    let mut profile = ProfileConfig::load_embedded_default().expect("ProfileConfig");
+    profile.proxies.clear();
+    let mut server_tasks = Vec::new();
+    for (index, delay_ms) in SILENT_DELAYS_MS.iter().copied().enumerate() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        profile
+            .proxies
+            .push(make_proxy_node(&format!("slow-{index}"), port, None, None));
+        let in_flight = Arc::clone(&in_flight);
+        let peak_in_flight = Arc::clone(&peak_in_flight);
+        server_tasks.push(tokio::spawn(async move {
+            if let Ok((stream, _)) = listener.accept().await {
+                let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                peak_in_flight.fetch_max(now, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                drop(stream);
+                in_flight.fetch_sub(1, Ordering::SeqCst);
+            }
+        }));
+    }
+
+    let constants = SystemConstants::load_embedded().expect("SystemConstants");
+    let controller = RouteWardController::new(constants, profile, "en");
+
+    let reports = controller.test_all_proxies().await;
+
+    let peak = peak_in_flight.load(Ordering::SeqCst);
+    assert!(
+        peak >= MIN_CONCURRENT_PROBES,
+        "probes must overlap: at most {peak} connection(s) were open at the same time"
+    );
+    let ids: Vec<&str> = reports.iter().map(|r| r.proxy_id.as_str()).collect();
+    assert_eq!(ids, ["slow-0", "slow-1", "slow-2"]);
+    assert!(reports.iter().all(|r| !r.reachable));
+    for task in server_tasks {
+        task.abort();
+    }
 }

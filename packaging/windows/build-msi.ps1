@@ -114,7 +114,7 @@ function ConvertTo-MsiVersion {
     throw "Version '$DisplayVersion' exceeds MSI bounds (Major<=255, Minor<=255, Build<=65535)."
 }
 
-$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $resolvedTargetDir = if ([System.IO.Path]::IsPathRooted($TargetDir)) {
     $TargetDir
 } else {

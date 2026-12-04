@@ -102,6 +102,7 @@ import { ActivitySubtab, ActivitySubtabs } from './components/ActivitySubtabs';
 import { AnalyzerPanel } from './components/AnalyzerPanel';
 import { BlockedView } from './components/BlockedView';
 import { ToastStack } from './components/ToastStack';
+import { isAnyModalOpen } from './components/ModalContainer';
 import { useUnblockFlow } from './components/useUnblockFlow';
 
 const ThemeForgeModal = lazy(() =>
@@ -159,6 +160,8 @@ export const App: React.FC = () => {
   });
   const [showThemeModal, setShowThemeModal] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const showCommandPaletteRef = useRef(showCommandPalette);
+  showCommandPaletteRef.current = showCommandPalette;
   const [showLauncherModal, setShowLauncherModal] = useState(false);
   const [showWizardModal, setShowWizardModal] = useState(false);
   const [showGlossaryModal, setShowGlossaryModal] = useState(false);
@@ -188,6 +191,8 @@ export const App: React.FC = () => {
     }
   });
   const lastAutoSwitchedNetworkRef = useRef<string | null>(null);
+  /** Last network whose automatic profile switch failed, so the error toast shows once per network. */
+  const failedAutoSwitchNetworkRef = useRef<string | null>(null);
   const [startingDaemon, setStartingDaemon] = useState(false);
   const [togglingEngine, setTogglingEngine] = useState(false);
   const togglingEngineRef = useRef(false);
@@ -319,6 +324,9 @@ export const App: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        if (isAnyModalOpen() && !showCommandPaletteRef.current) {
+          return;
+        }
         setShowCommandPalette((prev) => !prev);
       } else if (e.altKey) {
         const map: Record<string, NavTabId> = {
@@ -567,17 +575,28 @@ export const App: React.FC = () => {
         ) {
           const targetProfileId = networkProfileRules[info.networkName];
           if (targetProfileId && targetProfileId !== profile.profileId) {
-            lastAutoSwitchedNetworkRef.current = info.networkName;
+            const networkName = info.networkName;
+            lastAutoSwitchedNetworkRef.current = networkName;
             void routewardClient
               .switchNamedProfile(targetProfileId)
               .then((switched) => {
+                failedAutoSwitchNetworkRef.current = null;
                 if (cancelled) return;
                 pushToast(
-                  `${t('app.toast.profile.auto_switched')}: ${switched.name}`,
+                  t('app.toast.profile.auto_switched', { name: switched.name }),
                   'info'
                 );
               })
-              .catch(() => {});
+              .catch((err: unknown) => {
+                // Allow a retry on the next poll; the error is reported once per network.
+                if (lastAutoSwitchedNetworkRef.current === networkName) {
+                  lastAutoSwitchedNetworkRef.current = null;
+                }
+                if (failedAutoSwitchNetworkRef.current !== networkName) {
+                  failedAutoSwitchNetworkRef.current = networkName;
+                  pushErrorToast(err, 'app.toast.profile.auto_switch_failed');
+                }
+              });
           }
         }
       });
@@ -596,6 +615,7 @@ export const App: React.FC = () => {
     networkProfileRules,
     profile.profileId,
     pushToast,
+    pushErrorToast,
     t
   ]);
 
@@ -652,7 +672,7 @@ export const App: React.FC = () => {
     try {
       const list = await routewardClient.saveNamedProfile(undefined, name);
       setNamedProfiles(list);
-      pushToast(`${t('app.toast.profile.saved_named')}: ${name}`, 'success');
+      pushToast(t('app.toast.profile.saved_named', { name }), 'success');
     } catch (err) {
       pushErrorToast(err, 'app.toast.profile.error');
     }
@@ -663,10 +683,7 @@ export const App: React.FC = () => {
       const switched = await routewardClient.switchNamedProfile(profileId);
       const list = await routewardClient.listNamedProfiles();
       setNamedProfiles(list);
-      pushToast(
-        `${t('app.toast.profile.switched')}: ${switched.name}`,
-        'info'
-      );
+      pushToast(t('app.toast.profile.switched', { name: switched.name }), 'info');
     } catch (err) {
       pushErrorToast(err, 'app.toast.profile.error');
     }
@@ -682,22 +699,26 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleResetToDefaults = async () => {
-    if (!diagnostics.daemonConnected) {
-      pushToast(t('app.toast.profile.reset_offline'), 'error');
-      return;
-    }
+  /**
+   * Saves the current profile under a unique, localized backup name before it
+   * is overwritten. Returns the backup (id when the daemon reports it) or null
+   * after showing an error toast, in which case the caller must not overwrite.
+   */
+  const backupCurrentProfile = async (
+    nameKey: string,
+    failedKey: string
+  ): Promise<{ name: string; profileId: string | null } | null> => {
     const now = new Date();
     const pad = (value: number) =>
       String(value).padStart(UI_CONFIG.RESET_BACKUP.STAMP_FIELD_PAD_WIDTH, '0');
     const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
-    const baseName = t('app.toast.profile.reset_backup_name', { stamp });
+    const baseName = t(nameKey, { stamp });
     let takenNames = new Set<string>();
     try {
       const existingProfiles = await routewardClient.listNamedProfiles();
       takenNames = new Set(existingProfiles.map((p) => p.name.trim().toLowerCase()));
     } catch (err) {
-      console.warn('RouteWard profile list before reset failed', err);
+      console.warn('RouteWard profile list before backup failed', err);
     }
     let backupName = baseName;
     for (
@@ -710,10 +731,28 @@ export const App: React.FC = () => {
     }
     // The backup must succeed before anything is overwritten.
     try {
-      await routewardClient.saveNamedProfile(undefined, backupName);
+      const list = await routewardClient.saveNamedProfile(undefined, backupName);
+      const saved = Array.isArray(list)
+        ? list.find((p) => p.name === backupName)
+        : undefined;
+      return { name: backupName, profileId: saved?.profileId ?? null };
     } catch (err) {
-      console.warn('RouteWard backup before reset failed', err);
-      pushToast(t('app.toast.profile.reset_backup_failed'), 'error');
+      console.warn('RouteWard backup before overwrite failed', err);
+      pushToast(t(failedKey), 'error');
+      return null;
+    }
+  };
+
+  const handleResetToDefaults = async () => {
+    if (!diagnostics.daemonConnected) {
+      pushToast(t('app.toast.profile.reset_offline'), 'error');
+      return;
+    }
+    const backup = await backupCurrentProfile(
+      'app.toast.profile.reset_backup_name',
+      'app.toast.profile.reset_backup_failed'
+    );
+    if (!backup) {
       return;
     }
     try {
@@ -723,12 +762,50 @@ export const App: React.FC = () => {
       const list = await routewardClient.listNamedProfiles();
       setNamedProfiles(list);
       pushToast(
-        t('app.toast.profile.reset_done', { name: backupName }),
+        t('app.toast.profile.reset_done', { name: backup.name }),
         'success'
       );
     } catch (err) {
       pushErrorToast(err, 'app.toast.profile.error');
     }
+  };
+
+  /**
+   * Imports a RouteWard profile JSON after saving the current profile as a
+   * named backup. The import is skipped when the backup fails; the success
+   * toast stays on screen with an Undo that restores the backup.
+   */
+  const importProfileWithBackup = async (json: string): Promise<void> => {
+    const backup = await backupCurrentProfile(
+      'app.toast.profile.import_backup_name',
+      'app.toast.profile.import_backup_failed'
+    );
+    if (!backup) {
+      return;
+    }
+    try {
+      await routewardClient.importProfileJson(json);
+    } catch (err) {
+      pushErrorToast(err, 'app.toast.profile.import_error');
+      return;
+    }
+    const backupId = backup.profileId;
+    pushToast(
+      t('app.toast.profile.imported_with_backup', { name: backup.name }),
+      'success',
+      backupId
+        ? {
+            label: t('app.toast.undo'),
+            onAction: () => {
+              runMutation(
+                () => routewardClient.switchNamedProfile(backupId),
+                () => pushToast(t('app.toast.undo_applied'), 'info'),
+                'app.toast.profile.error'
+              );
+            }
+          }
+        : undefined
+    );
   };
 
   const policyOrDefault = profile.securityPolicy || {
@@ -1101,7 +1178,7 @@ export const App: React.FC = () => {
       const beforeIds = new Set(profile.proxies.map((p) => p.id));
       const count = await routewardClient.importProxyUris(raw);
       if (count > 0) {
-        pushToast(`${t('app.toast.proxy.imported_uris')} (${count})`, 'success');
+        pushToast(t('app.toast.proxy.imported_uris', { count }), 'success');
         testAddedProxies(beforeIds);
       } else {
         pushToast(t('app.toast.proxy.clipboard_empty'), 'warning');
@@ -1179,14 +1256,7 @@ export const App: React.FC = () => {
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
-        void routewardClient
-          .importProfileJson(reader.result)
-          .then(() => {
-            pushToast(t('app.toast.profile.imported'));
-          })
-          .catch((err: unknown) => {
-            pushErrorToast(err, 'app.toast.profile.import_error');
-          });
+        void importProfileWithBackup(reader.result);
       }
     };
     reader.onerror = () => {
@@ -1216,7 +1286,7 @@ export const App: React.FC = () => {
           () => routewardClient.importProxyUris(content),
           (count) => {
             if (count > 0) {
-              pushToast(`${t('app.toast.proxy.imported_uris')} (${count})`);
+              pushToast(t('app.toast.proxy.imported_uris', { count }));
             } else {
               pushToast(t('app.toast.proxy.clipboard_empty'), 'warning');
             }
@@ -1235,7 +1305,7 @@ export const App: React.FC = () => {
             .importFoxyProxyJson(content, [])
             .then((res) => {
               pushToast(
-                `${t('app.toast.foxyproxy.imported')} (${res.rules.length})`,
+                t('app.toast.foxyproxy.imported', { count: res.rules.length }),
                 'success'
               );
             })
@@ -1243,14 +1313,7 @@ export const App: React.FC = () => {
               pushErrorToast(err, 'app.toast.foxyproxy.import_error');
             });
         } else {
-          void routewardClient
-            .importProfileJson(content)
-            .then(() => {
-              pushToast(t('app.toast.profile.imported'));
-            })
-            .catch((err: unknown) => {
-              pushErrorToast(err, 'app.toast.profile.import_error');
-            });
+          void importProfileWithBackup(content);
         }
       } catch {
         pushToast(t('app.toast.profile.import_error'), 'error');
@@ -1824,8 +1887,10 @@ export const App: React.FC = () => {
                   tabRefs.current[id] = el;
                 }}
                 type="button"
+                id={`${UI_CONFIG.NAV_TAB_ID_PREFIX}${id}`}
                 role="tab"
                 aria-selected={active}
+                aria-controls={UI_CONFIG.NAV_TABPANEL_ID}
                 tabIndex={active ? 0 : -1}
                 onClick={() => setActiveTab(id)}
                 onKeyDown={(e) => {
@@ -1862,6 +1927,11 @@ export const App: React.FC = () => {
 
       {/* Main Content */}
       <main className="mx-auto w-full max-w-7xl flex-1 p-6">
+        <div
+          id={UI_CONFIG.NAV_TABPANEL_ID}
+          role="tabpanel"
+          aria-labelledby={`${UI_CONFIG.NAV_TAB_ID_PREFIX}${activeTab}`}
+        >
         {activeTab === 'home' && (
           <LiveDashboardView
             diagnostics={diagnostics}
@@ -1975,7 +2045,7 @@ export const App: React.FC = () => {
                   processPatterns
                 );
                 pushToast(
-                  `${t('app.toast.foxyproxy.imported')} (${res.rules.length})`,
+                  t('app.toast.foxyproxy.imported', { count: res.rules.length }),
                   'success'
                 );
                 return res;
@@ -2048,9 +2118,7 @@ export const App: React.FC = () => {
                 () => routewardClient.importProxyUris(text),
                 (count) => {
                   if (count > 0) {
-                    pushToast(
-                      `${t('app.toast.proxy.imported_uris')} (${count})`
-                    );
+                    pushToast(t('app.toast.proxy.imported_uris', { count }));
                     testAddedProxies(knownIds);
                   } else {
                     pushToast(t('proxies.import.none_added'), 'warning');
@@ -2154,7 +2222,7 @@ export const App: React.FC = () => {
             onSwitchToExpert={() => handleSetExperienceMode('expert')}
             onExportActivity={(fmt) => {
               pushToast(
-                `${t('app.toast.connection.exported')} (${fmt.toUpperCase()})`,
+                t('app.toast.connection.exported', { format: fmt.toUpperCase() }),
                 'info'
               );
             }}
@@ -2238,6 +2306,7 @@ export const App: React.FC = () => {
             onSetNetworkProfileRule={handleSetNetworkProfileRule}
           />
         )}
+        </div>
       </main>
 
       {/* Persistent Technical Status Bar (Expert Mode only) */}
@@ -2441,7 +2510,7 @@ export const App: React.FC = () => {
           onLaunch={async (exe, args) => {
             try {
               await routewardClient.launchProcessWithProxy(exe, args);
-              pushToast(`${t('app.toast.system.process_launched')}: ${exe}`);
+              pushToast(t('app.toast.system.process_launched', { exe }));
             } catch (err) {
               pushToast(t('app.toast.system.process_launch_error'), 'error');
               throw err;

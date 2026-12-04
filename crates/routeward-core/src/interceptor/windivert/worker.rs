@@ -302,6 +302,10 @@ impl WinDivertInterceptor {
         packet: &mut [u8],
         mut reply_addr: WinDivertAddress,
     ) -> bool {
+        // `stop` swaps the shared handle to null before closing it: never send on a closed handle.
+        if net_handle.is_null() {
+            return false;
+        }
         reply_addr.set_outbound(false);
         reply_addr.clear_impostor();
         let mut send_len: u32 = 0;
@@ -365,6 +369,10 @@ impl WinDivertInterceptor {
         packet: &[u8],
         addr: &WinDivertAddress,
     ) {
+        // `stop` swaps the shared handle to null before closing it: never send on a closed handle.
+        if net_handle.is_null() {
+            return;
+        }
         if ctrl.check_and_block_outbound_fake_ip_packet(
             packet,
             addr.is_outbound(),
@@ -768,7 +776,6 @@ impl WinDivertInterceptor {
         packet: &[u8],
         addr: &WinDivertAddress,
         meta: Ipv4UdpPacketMeta,
-        is_fragmented: bool,
         resolved: Option<(u32, PidResolutionSource)>,
     ) {
         let net_handle = shared_net_handle.load(Ordering::Acquire) as *mut c_void;
@@ -818,28 +825,25 @@ impl WinDivertInterceptor {
 
         let is_fake_ip = ctrl.dns.is_in_fake_subnet(&meta.dst_ip);
         if matches!(eval.action, RuleAction::Direct) && !is_fake_ip {
-            if !is_fragmented {
-                Self::record_direct_udp_datagram(
-                    ctrl,
-                    &DirectUdpDatagram {
-                        proc_id: &proc_id,
-                        res_source,
-                        src: SocketAddr::new(IpAddr::V4(meta.src_ip), meta.src_port),
-                        dst: SocketAddr::new(IpAddr::V4(meta.dst_ip), meta.dst_port),
-                        domain: eval.effective_domain.as_deref(),
-                        rule_name: &eval.matched_rule_name,
-                        payload_len: meta.payload_len as u64,
-                    },
-                );
-            }
+            Self::record_direct_udp_datagram(
+                ctrl,
+                &DirectUdpDatagram {
+                    proc_id: &proc_id,
+                    res_source,
+                    src: SocketAddr::new(IpAddr::V4(meta.src_ip), meta.src_port),
+                    dst: SocketAddr::new(IpAddr::V4(meta.dst_ip), meta.dst_port),
+                    domain: eval.effective_domain.as_deref(),
+                    rule_name: &eval.matched_rule_name,
+                    payload_len: meta.payload_len as u64,
+                },
+            );
             Self::send_packet_guarded(ctrl, api, net_handle, packet, addr);
             return;
         }
 
         // A Block rule refuses the datagram with ICMP Port Unreachable, like a closed port. The
-        // spawned forwarder below still records the block; fragments stay a silent drop.
+        // spawned forwarder below still records the block.
         if matches!(eval.action, RuleAction::Block)
-            && !is_fragmented
             && Self::icmp_rejection_allowed(
                 IpAddr::V4(meta.src_ip),
                 meta.src_port,
@@ -874,7 +878,6 @@ impl WinDivertInterceptor {
                     proc_pid,
                     &target,
                     &udp_payload,
-                    is_fragmented,
                 )
                 .await
             else {
@@ -894,6 +897,10 @@ impl WinDivertInterceptor {
                 reply_addr.clear_impostor();
                 let mut send_len: u32 = 0;
                 let h_ptr = net_handle_async.load(Ordering::Acquire) as *mut c_void;
+                if h_ptr.is_null() {
+                    // The engine stopped and zeroed the shared handle: nothing to inject into.
+                    return;
+                }
                 unsafe {
                     let _ = (api_copy.calc_checksums)(
                         forged.as_mut_ptr() as *mut c_void,
@@ -1286,7 +1293,6 @@ impl WinDivertInterceptor {
                     proc_pid,
                     &target,
                     &udp_payload,
-                    false,
                 )
                 .await
             else {
@@ -1306,6 +1312,10 @@ impl WinDivertInterceptor {
                 reply_addr.clear_impostor();
                 let mut send_len: u32 = 0;
                 let h_ptr = net_handle_async.load(Ordering::Acquire) as *mut c_void;
+                if h_ptr.is_null() {
+                    // The engine stopped and zeroed the shared handle: nothing to inject into.
+                    return;
+                }
                 unsafe {
                     let _ = (api_copy.calc_checksums)(
                         forged.as_mut_ptr() as *mut c_void,
@@ -1867,7 +1877,6 @@ impl WinDivertInterceptor {
                                 &ctrl_net.nat_table,
                                 (packet.to_vec(), addr),
                                 v6_meta,
-                                false,
                                 kill_switch_enabled,
                             ) {
                                 ctrl_net.log_pending_udp_outcome(&evicted);
@@ -2248,6 +2257,9 @@ impl WinDivertInterceptor {
                                     let mut send_len: u32 = 0;
                                     let h_ptr =
                                         net_handle_async.load(Ordering::Acquire) as *mut c_void;
+                                    if h_ptr.is_null() {
+                                        return;
+                                    }
                                     unsafe {
                                         let _ = (api_copy.calc_checksums)(
                                             forged.as_mut_ptr() as *mut c_void,
@@ -2278,7 +2290,6 @@ impl WinDivertInterceptor {
                                 udp_meta.dst_port,
                             )
                         {
-                            let is_frag = is_ipv4_packet_fragmented(packet);
                             let resolved = ctrl_net.nat_table.try_resolve_pid_nonblocking(
                                 SocketKey::new(IPPROTO_UDP, false, udp_meta.src_port),
                                 ProcessResolver::find_pid_for_udp_port,
@@ -2293,7 +2304,6 @@ impl WinDivertInterceptor {
                                     packet,
                                     &addr,
                                     udp_meta,
-                                    is_frag,
                                     resolved,
                                 );
                                 continue;
@@ -2304,7 +2314,6 @@ impl WinDivertInterceptor {
                                     &ctrl_net.nat_table,
                                     (packet.to_vec(), addr),
                                     udp_meta,
-                                    is_frag,
                                     kill_switch_enabled,
                                 ) {
                                     ctrl_net.log_pending_udp_outcome(&evicted);

@@ -1070,7 +1070,12 @@ impl ProxyConnector {
                 stream.read_exact(&mut domain_buf).await?;
                 None
             }
-            _ => None,
+            unknown => {
+                return Err(RouteWardError::ProtocolHandshake {
+                    key: ERR_KEY_HANDSHAKE_FAILED,
+                    detail: format!("SOCKS5 reply has unknown address type: {unknown:#04x}"),
+                });
+            }
         };
 
         Ok(bound_addr)
@@ -1318,6 +1323,62 @@ mod tests {
         .await
         .expect_err("username >255 bytes must fail RFC 1929 validation");
         assert!(err.to_string().contains("1..=255"));
+    }
+
+    #[tokio::test]
+    async fn socks5_unknown_reply_address_type_is_a_handshake_error() {
+        let proto = SystemConstants::load_embedded().unwrap().protocols;
+        let node = ProxyNode {
+            id: "test-socks5-atyp".to_string(),
+            name: "Test".to_string(),
+            protocol: ProxyProtocol::Socks5,
+            host: "127.0.0.1".to_string(),
+            port: 1080,
+            auth: None,
+            tls: false,
+            tls_skip_verify: false,
+            sni: None,
+            udp_enabled: false,
+            enabled: true,
+            last_latency_ms: None,
+            exit_ip: None,
+        };
+        let (mut client, mut server) = duplex(1024);
+        tokio::spawn(async move {
+            let _ = server
+                .write_all(&[
+                    proto.socks5_version,
+                    proto.socks5_auth_none,
+                    proto.socks5_version,
+                    proto.socks5_reply_succeeded,
+                    0x00,
+                    0x09,
+                ])
+                .await;
+            // Keep the stream open so the client fails on the ATYP, not on EOF.
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        });
+
+        let err = ProxyConnector::negotiate_socks5(
+            &mut client,
+            &node,
+            "example.com",
+            443,
+            proto.socks5_cmd_connect,
+            &proto,
+        )
+        .await
+        .expect_err("unknown ATYP must fail the handshake");
+        assert!(
+            matches!(
+                err,
+                RouteWardError::ProtocolHandshake {
+                    key: ERR_KEY_HANDSHAKE_FAILED,
+                    ..
+                }
+            ),
+            "unexpected error: {err:?}"
+        );
     }
 
     #[tokio::test]

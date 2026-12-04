@@ -21,7 +21,7 @@ use parking_lot::{Mutex, RwLock};
 use routeward_core::checker::ProxyHealthReport;
 use routeward_core::config::{
     InterceptionMode, ProfileConfig, ProfileSummary, ProxyChain, ProxyNode, RoutingRule,
-    SystemConstants, ThemeForgeCatalog,
+    SystemConstants,
 };
 use routeward_core::diagnostics::bundle::{BundleLimits, CollectOptions};
 use routeward_core::diagnostics::logs::{QueryLogsRequest, QueryLogsResponse};
@@ -509,11 +509,7 @@ impl DesktopCommandBridge {
     }
 
     pub fn set_locale(&self, locale: &str) -> String {
-        let normalized = if locale.trim().to_ascii_lowercase().starts_with("en") {
-            "en"
-        } else {
-            "fr"
-        };
+        let normalized = routeward_core::i18n::locale_from_os_name(locale);
         self.i18n.set_locale(normalized);
         self.state.write().diagnostics.active_locale = normalized.to_string();
         self.notify_tray();
@@ -1342,10 +1338,6 @@ impl DesktopCommandBridge {
         .await
     }
 
-    pub fn get_profile(&self) -> ProfileConfig {
-        self.state.read().profile.clone()
-    }
-
     pub async fn replace_profile(
         &self,
         profile: ProfileConfig,
@@ -1355,10 +1347,6 @@ impl DesktopCommandBridge {
             .await?;
         let _ = self.refresh_state().await;
         Ok(updated)
-    }
-
-    pub fn get_themeforge_catalog(&self) -> Result<ThemeForgeCatalog, String> {
-        ThemeForgeCatalog::load_embedded().map_err(|e| e.to_string())
     }
 
     pub async fn set_theme(&self, theme: String, accent: String) -> Result<(), IpcCallError> {
@@ -1409,14 +1397,6 @@ impl DesktopCommandBridge {
             .connections
             .retain(|c| c.status == ConnectionStatus::Active);
         Ok(())
-    }
-
-    pub async fn simulate_connection(
-        &self,
-        request: ConnectionRequest,
-    ) -> Result<TrackedConnection, String> {
-        self.call_daemon::<TrackedConnection>(IpcCommand::SimulateConnection { request })
-            .await
     }
 
     pub async fn evaluate_rule(
@@ -1548,12 +1528,6 @@ impl DesktopCommandBridge {
             .call_daemon_detailed::<SystemDiagnostics>(IpcCommand::SetInterceptionMode { mode })
             .await;
         self.apply_engine_result(result)
-    }
-
-    pub async fn start_privileged_daemon(&self) -> Result<DaemonFullState, DaemonLaunchError> {
-        self.start_privileged_daemon_detailed()
-            .await
-            .map(|report| report.state)
     }
 
     /// Brings the daemon up. Without the background service, one elevated command installs it,
@@ -1765,10 +1739,7 @@ impl DesktopCommandBridge {
             {
                 return Ok(merged);
             }
-            return Err(IpcCallError::Remote {
-                message: "diagnostic bundle assembly failed".to_string(),
-                error_key: None,
-            });
+            return Err(bundle_assembly_error());
         }
         Ok(bundle)
     }
@@ -1783,6 +1754,12 @@ impl DesktopCommandBridge {
         self.state.write().logs.clear();
         Ok(())
     }
+}
+
+/// The failure of the blocking task that merges the desktop logs into the bundle: a fault of
+/// this process (not a rejection of the request), so it maps to a 500.
+pub(crate) fn bundle_assembly_error() -> IpcCallError {
+    IpcCallError::Protocol("diagnostic bundle assembly failed".to_string())
 }
 
 fn trim_cached_connections(connections: &mut Vec<TrackedConnection>, max_len: usize) {

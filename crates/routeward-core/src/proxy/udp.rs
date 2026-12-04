@@ -37,6 +37,8 @@ const SOCKS5_UDP_MIN_HEADER_LEN: usize = 4;
 const SOCKS5_UDP_IPV4_HEADER_LEN: usize = 10;
 const SOCKS5_UDP_IPV6_HEADER_LEN: usize = 22;
 const DEFAULT_UDP_DATAGRAM_READ_TIMEOUT_MS: u64 = 3500;
+/// Lower bound of the per-datagram read timeout derived from the configured idle timeout.
+const MIN_UDP_DATAGRAM_READ_TIMEOUT_MS: u64 = 500;
 const MAX_UDP_DATAGRAM_BYTES: usize = 65535;
 /// Minimum delay between two full-table eviction sweeps triggered from the per-datagram lookup
 /// path. A single lookup still rejects its own expired or dead entry immediately; the sweep only
@@ -793,12 +795,10 @@ impl UdpAssociationManager {
             )
             .await?;
 
-        let read_timeout = Duration::from_millis(
-            constants
-                .checker
-                .probe_timeout_ms
-                .clamp(500, DEFAULT_UDP_DATAGRAM_READ_TIMEOUT_MS),
-        );
+        let read_timeout = Duration::from_millis(constants.checker.probe_timeout_ms.clamp(
+            MIN_UDP_DATAGRAM_READ_TIMEOUT_MS,
+            DEFAULT_UDP_DATAGRAM_READ_TIMEOUT_MS,
+        ));
         self.send_and_recv_on_session(
             &session,
             target,

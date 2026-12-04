@@ -108,7 +108,6 @@ async fn send_udp(controller: &RouteWardController, port: u16) -> bool {
             4242,
             &target,
             b"x",
-            false,
         )
         .await
         .is_err()
@@ -435,7 +434,6 @@ async fn direct_udp_kill_switch_reports_a_kill_switch_reason_with_detail() {
             7,
             &Socks5UdpTarget::Ipv4(fake_ip, 123),
             b"probe",
-            false,
         )
         .await;
     assert!(res.is_err());
@@ -473,7 +471,6 @@ async fn udp_through_a_tcp_only_proxy_is_not_a_proxy_outage_with_the_kill_switch
             9,
             &Socks5UdpTarget::Ipv4(Ipv4Addr::new(203, 0, 113, 10), 5000),
             b"probe",
-            false,
         )
         .await;
     assert!(res.is_err());

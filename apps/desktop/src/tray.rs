@@ -19,7 +19,7 @@ use crate::{
 };
 use parking_lot::Mutex;
 use routeward_core::i18n::I18nRegistry;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
 use std::iter::once;
 use std::os::windows::ffi::OsStrExt;
@@ -37,12 +37,13 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIcon, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
-    DestroyMenu, DestroyWindow, DispatchMessageW, EndMenu, GetCursorPos, GetMessageW, LoadIconW,
-    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow,
-    SetMenuDefaultItem, TrackPopupMenu, TranslateMessage, CREATESTRUCTW, GWLP_USERDATA, HICON,
-    IDI_APPLICATION, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CONTEXTMENU, WM_CREATE, WM_DESTROY,
-    WM_LBUTTONDBLCLK, WM_NCCREATE, WM_NULL, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
+    DestroyMenu, DestroyWindow, DispatchMessageW, EndMenu, GetCursorPos, GetMessageW, KillTimer,
+    LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
+    SetForegroundWindow, SetMenuDefaultItem, SetTimer, TrackPopupMenu, TranslateMessage,
+    CREATESTRUCTW, GWLP_USERDATA, HICON, IDI_APPLICATION, MF_CHECKED, MF_GRAYED, MF_SEPARATOR,
+    MF_STRING, MSG, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CONTEXTMENU,
+    WM_CREATE, WM_DESTROY, WM_LBUTTONDBLCLK, WM_NCCREATE, WM_NULL, WM_RBUTTONUP, WM_TIMER,
+    WNDCLASSW, WS_OVERLAPPED,
 };
 
 const TRAY_ICON_UID: u32 = 1;
@@ -54,6 +55,12 @@ const WM_APP_TRAY_CALLBACK: u32 = WM_APP + 1;
 const WM_APP_TRAY_SYNC: u32 = WM_APP + 2;
 const WM_APP_TRAY_QUIT: u32 = WM_APP + 3;
 const WM_APP_TRAY_ALERT: u32 = WM_APP + 4;
+/// Timer that retries the icon registration while the shell refuses it (no taskbar yet).
+const TRAY_RETRY_TIMER_ID: usize = 1;
+/// Delay between two registration attempts.
+const TRAY_REGISTER_RETRY_INTERVAL_MS: u32 = 5000;
+/// Retries after the first failure before giving up (a later `TaskbarCreated` starts over).
+const TRAY_REGISTER_MAX_RETRIES: u32 = 12;
 
 const IDM_STATUS: u32 = 1000;
 const IDM_SHOW: u32 = 1001;
@@ -313,6 +320,10 @@ struct TrayWindowState {
     taskbar_created_msg: u32,
     icons: TrayStatusIcons,
     nid: RefCell<NOTIFYICONDATAW>,
+    /// True while the icon is registered with the shell; read live by the event loop.
+    ready: Arc<AtomicBool>,
+    /// Retries done since the last failed registration.
+    retry_attempts: Cell<u32>,
 }
 
 impl TrayWindowState {
@@ -365,8 +376,13 @@ impl TrayWindowState {
             nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
             *nid
         };
+        // SAFETY: `nid_add` is a fully initialised NOTIFYICONDATAW owned by this call. NIM_ADD
+        // fails when an icon with this UID already exists (for example after a spurious
+        // TaskbarCreated), so fall back to updating that existing icon in place.
         unsafe {
-            if Shell_NotifyIconW(NIM_ADD, &nid_add) == 0 {
+            if Shell_NotifyIconW(NIM_ADD, &nid_add) == 0
+                && Shell_NotifyIconW(NIM_MODIFY, &nid_add) == 0
+            {
                 return false;
             }
         }
@@ -379,6 +395,46 @@ impl TrayWindowState {
             Shell_NotifyIconW(NIM_SETVERSION, &nid_version);
         }
         true
+    }
+
+    /// Registers the icon and publishes the outcome. A failure arms the retry timer; a success
+    /// stops it.
+    fn try_register(&self, hwnd: HWND) -> bool {
+        let registered = self.register_icon();
+        self.ready.store(registered, Ordering::SeqCst);
+        // SAFETY: `hwnd` is the live tray window owned by the calling thread; setting a timer with
+        // an existing id replaces it and killing a missing one is harmless.
+        unsafe {
+            if registered {
+                KillTimer(hwnd, TRAY_RETRY_TIMER_ID);
+            } else {
+                SetTimer(
+                    hwnd,
+                    TRAY_RETRY_TIMER_ID,
+                    TRAY_REGISTER_RETRY_INTERVAL_MS,
+                    None,
+                );
+            }
+        }
+        if registered {
+            // A balloon queued while the icon was missing could not be shown then.
+            self.show_pending_alert();
+        }
+        registered
+    }
+
+    /// One tick of the retry timer: tries again, and stops after the bounded number of retries.
+    fn retry_registration(&self, hwnd: HWND) {
+        let attempts = self.retry_attempts.get().saturating_add(1);
+        self.retry_attempts.set(attempts);
+        if self.try_register(hwnd) {
+            self.retry_attempts.set(0);
+        } else if attempts >= TRAY_REGISTER_MAX_RETRIES {
+            // SAFETY: same live window as above.
+            unsafe {
+                KillTimer(hwnd, TRAY_RETRY_TIMER_ID);
+            }
+        }
     }
 
     fn remove_icon(&self) {
@@ -510,12 +566,18 @@ unsafe extern "system" fn tray_wnd_proc(
     let state = &*state_ptr;
 
     if state.taskbar_created_msg != 0 && msg == state.taskbar_created_msg {
-        let _ = state.register_icon();
+        // The shell restarted (or appeared late): its icon area is empty, so register again.
+        state.retry_attempts.set(0);
+        let _ = state.try_register(hwnd);
         return 0;
     }
 
     match msg {
         WM_CREATE => 0,
+        WM_TIMER if wparam == TRAY_RETRY_TIMER_ID => {
+            state.retry_registration(hwnd);
+            0
+        }
         WM_APP_TRAY_SYNC => {
             state.update_tooltip_from_snapshot();
             0
@@ -544,6 +606,7 @@ unsafe extern "system" fn tray_wnd_proc(
             0
         }
         WM_DESTROY => {
+            KillTimer(hwnd, TRAY_RETRY_TIMER_ID);
             state.remove_icon();
             state.icons.destroy_owned();
             PostQuitMessage(0);
@@ -636,6 +699,8 @@ impl TrayHandle {
                     taskbar_created_msg,
                     icons,
                     nid: RefCell::new(nid),
+                    ready: Arc::clone(&ready_clone),
+                    retry_attempts: Cell::new(0),
                 });
                 let state_ptr = Box::into_raw(state_box);
 
@@ -661,16 +726,11 @@ impl TrayHandle {
                 }
 
                 (*state_ptr).nid.borrow_mut().hWnd = hwnd;
-                let registered = (*state_ptr).register_icon();
-                if !registered {
-                    DestroyWindow(hwnd);
-                    let _ = Box::from_raw(state_ptr);
-                    let _ = init_tx.send(false);
-                    return;
-                }
-
                 hwnd_clone.store(hwnd as isize, Ordering::SeqCst);
-                ready_clone.store(true, Ordering::SeqCst);
+                // A failed first registration (no taskbar yet) keeps the window and the loop
+                // alive: the retry timer and `TaskbarCreated` register the icon later and
+                // publish `ready` then.
+                let _ = (*state_ptr).try_register(hwnd);
                 let _ = init_tx.send(true);
 
                 let mut msg: MSG = std::mem::zeroed();
@@ -685,10 +745,8 @@ impl TrayHandle {
             })
             .ok();
 
-        let ok = init_rx
-            .recv_timeout(std::time::Duration::from_secs(3))
-            .unwrap_or(false);
-        ready.store(ok, Ordering::SeqCst);
+        // `ready` is owned by the tray thread (icon registered); this only waits for the window.
+        let _ = init_rx.recv_timeout(std::time::Duration::from_secs(3));
 
         Self {
             ready,

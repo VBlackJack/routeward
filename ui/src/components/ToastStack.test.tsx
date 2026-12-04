@@ -53,7 +53,7 @@ describe('ToastStack timers', () => {
   it('pauses while hovered and restarts the delay afterwards', () => {
     const onDismiss = vi.fn();
     render(<ToastStack toasts={[plain]} onDismiss={onDismiss} />);
-    const toast = screen.getByRole('status');
+    const toast = screen.getByText('Saved').parentElement as HTMLElement;
     fireEvent.mouseEnter(toast);
     act(() => {
       vi.advanceTimersByTime(UI_CONFIG.TOAST_DURATION_MS * 5);
@@ -69,7 +69,7 @@ describe('ToastStack timers', () => {
   it('pauses while focus is inside the toast', () => {
     const onDismiss = vi.fn();
     render(<ToastStack toasts={[plain]} onDismiss={onDismiss} />);
-    const toast = screen.getByRole('status');
+    const toast = screen.getByText('Saved').parentElement as HTMLElement;
     fireEvent.focusIn(toast);
     act(() => {
       vi.advanceTimersByTime(UI_CONFIG.TOAST_DURATION_MS * 5);
@@ -91,5 +91,33 @@ describe('ToastStack timers', () => {
     expect(onDismiss).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: i18n.t('app.toast.dismiss') }));
     expect(onDismiss).toHaveBeenCalledWith('t2');
+  });
+});
+
+describe('ToastStack live region', () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('keeps one polite status region mounted even with no toast', () => {
+    const { rerender } = render(<ToastStack toasts={[]} onDismiss={vi.fn()} />);
+    const region = screen.getByRole('status');
+    expect(region).toHaveAttribute('aria-live', 'polite');
+    expect(region).toBeEmptyDOMElement();
+
+    rerender(<ToastStack toasts={[plain]} onDismiss={vi.fn()} />);
+    expect(screen.getAllByRole('status')).toHaveLength(1);
+    expect(screen.getByRole('status')).toBe(region);
+    expect(region).toHaveTextContent('Saved');
+  });
+
+  it('keeps the alert role for errors only', () => {
+    const error: ToastNotification = { id: 'e1', message: 'Failed', severity: 'error' };
+    render(<ToastStack toasts={[plain, error]} onDismiss={vi.fn()} />);
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(screen.getByRole('alert')).toHaveTextContent('Failed');
+    expect(screen.getAllByRole('status')).toHaveLength(1);
+    expect(screen.getByRole('status')).not.toContainElement(screen.getByRole('alert'));
+    expect(screen.getByRole('status')).toHaveTextContent('Saved');
   });
 });

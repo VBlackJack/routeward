@@ -36,6 +36,8 @@ use std::sync::Arc;
 
 mod ruleset;
 #[cfg(test)]
+pub(crate) use ruleset::{default_fake_ip_net, TestRulesetParams};
+#[cfg(test)]
 mod tests;
 mod tproxy;
 mod watchdog;
@@ -49,7 +51,6 @@ pub(super) const BACKEND_NAME: &str = "nftables";
 pub(super) const COMPONENT_NFTABLES: &str = "NftablesInterceptor";
 pub(super) const AF_INET_U16: u16 = 2;
 pub(super) const AF_INET6_U16: u16 = 10;
-pub(super) const DEFAULT_TPROXY_FWMARK: u32 = 21080;
 /// Named set holding the user ids of exempt DNS server processes (no Fake-IP redirect).
 pub(super) const NFT_SET_DNS_SERVER_UIDS: &str = "dns_server_uids";
 /// Named set holding the subset of those user ids that an explicit Block rule still drops.

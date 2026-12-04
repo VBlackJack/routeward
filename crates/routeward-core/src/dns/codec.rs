@@ -21,6 +21,8 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 
 pub const DNS_HEADER_LEN: usize = 12;
 pub const DNS_DEFAULT_UDP_MAX_BYTES: usize = 512;
+/// Upper bound honoured for the UDP payload size a client advertises in its EDNS OPT record.
+const EDNS_MAX_UDP_PAYLOAD_BYTES: usize = 4096;
 pub const DNS_MAX_TCP_MESSAGE_BYTES: usize = 65535;
 const MAX_DOMAIN_NAME_BYTES: usize = 255;
 const MAX_LABEL_LEN: usize = 63;
@@ -338,7 +340,7 @@ pub fn parse_dns_query(packet: &[u8]) -> Result<DnsQueryPacket, DnsCodecError> {
                 if rtype == QTYPE_OPT {
                     let advertised = rclass as usize;
                     if advertised > max_udp_payload_bytes {
-                        max_udp_payload_bytes = advertised.min(4096);
+                        max_udp_payload_bytes = advertised.min(EDNS_MAX_UDP_PAYLOAD_BYTES);
                     }
                 }
                 cursor = next_pos;
