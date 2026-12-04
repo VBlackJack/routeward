@@ -94,13 +94,11 @@ import {
   NavTabId
 } from './components/CommandPaletteModal';
 import { RouteWardLogo } from './components/RouteWardLogo';
-import type { ExperienceMode } from './components/QuickSetupWizardModal';
 import { ConfirmApplyModal } from './components/ConfirmApplyModal';
 import { ActivitySubtab, ActivitySubtabs } from './components/ActivitySubtabs';
 import { AnalyzerPanel } from './components/AnalyzerPanel';
 import { BlockedView } from './components/BlockedView';
 import { ToastStack } from './components/ToastStack';
-import { isAnyModalOpen } from './components/ModalContainer';
 import { useUnblockFlow } from './components/useUnblockFlow';
 
 const ThemeForgeModal = lazy(() =>
@@ -130,8 +128,12 @@ const DiagnosticExportModal = lazy(() =>
 );
 import { LogsJump } from './services/logQuery';
 import { canStartDaemonFromUi } from './services/platform';
-import { safeStorageGet, safeStorageSet } from './services/storage';
+import { safeStorageSet } from './services/storage';
 import { useBlockedSummary } from './services/useBlockedSummary';
+import { useExperienceMode } from './services/useExperienceMode';
+import { useGlobalShortcuts } from './services/useGlobalShortcuts';
+import { useLocaleSync } from './services/useLocaleSync';
+import { useSetupWizard } from './services/useSetupWizard';
 import { useToasts } from './services/useToasts';
 import {
   useRouteWardBlockedCount,
@@ -153,16 +155,10 @@ export const App: React.FC = () => {
   const { activePalette, activeAccent } = useThemeForge();
 
   const [activeTab, setActiveTab] = useState<NavTabId>('home');
-  const [experienceMode, setExperienceMode] = useState<ExperienceMode>(() => {
-    const saved = safeStorageGet(UI_CONFIG.STORAGE_KEYS.EXPERIENCE_MODE);
-    return saved === 'expert' ? 'expert' : 'simple';
-  });
+  const { experienceMode, handleSetExperienceMode } = useExperienceMode();
   const [showThemeModal, setShowThemeModal] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
-  const showCommandPaletteRef = useRef(showCommandPalette);
-  showCommandPaletteRef.current = showCommandPalette;
   const [showLauncherModal, setShowLauncherModal] = useState(false);
-  const [showWizardModal, setShowWizardModal] = useState(false);
   const [showGlossaryModal, setShowGlossaryModal] = useState(false);
   const [showTroubleshootModal, setShowTroubleshootModal] = useState(false);
   const [outageDismissedForKey, setOutageDismissedForKey] = useState<string | null>(
@@ -195,9 +191,6 @@ export const App: React.FC = () => {
   const [startingDaemon, setStartingDaemon] = useState(false);
   const [togglingEngine, setTogglingEngine] = useState(false);
   const togglingEngineRef = useRef(false);
-  const [wizardCompleted, setWizardCompleted] = useState(
-    () => safeStorageGet(UI_CONFIG.STORAGE_KEYS.WIZARD_COMPLETED) === 'true'
-  );
   const [showServiceNotice, setShowServiceNotice] = useState(false);
   const [verifyRequestId, setVerifyRequestId] = useState(0);
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(
@@ -209,12 +202,6 @@ export const App: React.FC = () => {
   const prevPausedUntilRef = useRef<number | null>(null);
   const [draggingFile, setDraggingFile] = useState(false);
   const dragDepthRef = useRef(0);
-  const wizardAutoCheckedRef = useRef(false);
-
-  const handleSetExperienceMode = (mode: ExperienceMode) => {
-    setExperienceMode(mode);
-    safeStorageSet(UI_CONFIG.STORAGE_KEYS.EXPERIENCE_MODE, mode);
-  };
 
   const profile = useRouteWardProfile();
   const diagnostics = useRouteWardDiagnostics();
@@ -225,25 +212,13 @@ export const App: React.FC = () => {
 
   const tabRefs = useRef<Partial<Record<NavTabId, HTMLButtonElement | null>>>({});
 
-  useEffect(() => {
-    const activeLocale: 'fr' | 'en' = i18n.language.startsWith('fr')
-      ? 'fr'
-      : 'en';
-    document.documentElement.lang = activeLocale;
-    void routewardClient.setDesktopLocale(activeLocale);
-  }, [i18n.language]);
-
-  useEffect(() => {
-    if (!diagnostics.daemonConnected || wizardAutoCheckedRef.current) {
-      return;
-    }
-    wizardAutoCheckedRef.current = true;
-    const alreadyCompleted =
-      safeStorageGet(UI_CONFIG.STORAGE_KEYS.WIZARD_COMPLETED) === 'true';
-    if (!alreadyCompleted) {
-      setShowWizardModal(true);
-    }
-  }, [diagnostics.daemonConnected]);
+  const { handleSetLanguage, handleToggleLanguage } = useLocaleSync({ i18n });
+  const {
+    showWizardModal,
+    setShowWizardModal,
+    wizardCompleted,
+    markWizardCompleted
+  } = useSetupWizard({ daemonConnected: diagnostics.daemonConnected });
 
   const { toasts, dismissToast, pushToast, pushErrorToast, runMutation } =
     useToasts({ t, i18n });
@@ -256,40 +231,7 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        if (isAnyModalOpen() && !showCommandPaletteRef.current) {
-          return;
-        }
-        setShowCommandPalette((prev) => !prev);
-      } else if (e.altKey) {
-        const map: Record<string, NavTabId> = {
-          '1': 'home',
-          '2': 'apps',
-          '3': 'proxy',
-          '4': 'activity',
-          '5': 'settings'
-        };
-        if (map[e.key]) {
-          e.preventDefault();
-          setActiveTab(map[e.key]);
-        }
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
-
-  const handleSetLanguage = (nextLang: 'en' | 'fr') => {
-    i18n.changeLanguage(nextLang);
-    safeStorageSet(UI_CONFIG.STORAGE_KEYS.LOCALE, nextLang);
-  };
-
-  const handleToggleLanguage = () => {
-    handleSetLanguage(i18n.language.startsWith('fr') ? 'en' : 'fr');
-  };
+  useGlobalShortcuts({ showCommandPalette, setShowCommandPalette, setActiveTab });
 
   const markServiceNoticeShown = () => {
     try {
@@ -1164,16 +1106,6 @@ export const App: React.FC = () => {
         setShowTroubleshootModal(false);
       }
     );
-  };
-
-  /** The setup is saved: the assistant no longer opens by itself. Closing it does not count. */
-  const markWizardCompleted = () => {
-    try {
-      window.localStorage.setItem(UI_CONFIG.STORAGE_KEYS.WIZARD_COMPLETED, 'true');
-    } catch {
-      // Storage can be unavailable; the assistant then simply offers itself again.
-    }
-    setWizardCompleted(true);
   };
 
   const handleExportProfile = () => {
