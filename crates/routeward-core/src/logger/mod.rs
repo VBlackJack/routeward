@@ -106,6 +106,16 @@ pub fn context_suffix(context: &LogContext) -> String {
     }
 }
 
+/// Escapes carriage returns and line feeds so one log call always yields exactly one line.
+/// Backslashes are left untouched.
+fn escape_line_breaks(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains(['\r', '\n']) {
+        std::borrow::Cow::Owned(text.replace('\r', "\\r").replace('\n', "\\n"))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
 /// Open log file together with the date suffix it was opened for.
 struct OpenLog {
     date_suffix: String,
@@ -146,6 +156,7 @@ impl Inner {
         if needs_open {
             *handle = None;
             if fs::create_dir_all(&self.log_dir).is_err() {
+                self.requeue_front(pending);
                 return;
             }
             let file_path = self
@@ -161,21 +172,40 @@ impl Inner {
                         Local::now().date_naive(),
                     );
                 }
-                Err(_) => return,
+                Err(_) => {
+                    self.requeue_front(pending);
+                    return;
+                }
             }
         }
         if let Some(open) = handle.as_mut() {
-            let mut failed = false;
-            for line in &pending {
+            let mut failed_at: Option<usize> = None;
+            for (index, line) in pending.iter().enumerate() {
                 if open.file.write_all(line.as_bytes()).is_err() {
-                    failed = true;
+                    failed_at = Some(index);
                     break;
                 }
             }
-            if failed || open.file.flush().is_err() {
+            let flush_failed = open.file.flush().is_err();
+            if failed_at.is_some() || flush_failed {
                 // Drop the handle so the next flush reopens the file (rotated, deleted or locked).
                 *handle = None;
             }
+            if let Some(index) = failed_at {
+                self.requeue_front(pending[index..].to_vec());
+            }
+        }
+    }
+
+    /// Puts unwritten lines back at the front of the queue (original order), then trims the
+    /// oldest lines so the queue never exceeds [`MAX_PENDING_LINES`] (same policy as `log`).
+    fn requeue_front(&self, lines: Vec<String>) {
+        let mut q = self.queue.lock();
+        for line in lines.into_iter().rev() {
+            q.push_front(line);
+        }
+        while q.len() > MAX_PENDING_LINES {
+            q.pop_front();
         }
     }
 }
@@ -314,6 +344,8 @@ impl FileLogger {
             LogLevel::Error => "ERROR",
         };
         let suffix = context.map(context_suffix).unwrap_or_default();
+        let component = escape_line_breaks(component);
+        let message = escape_line_breaks(message);
         let line = format!("[{now}] [{level_str}] [{component}] {message}{suffix}\n");
         {
             let mut q = self.inner.queue.lock();
@@ -381,6 +413,53 @@ mod tests {
         assert!(!content.contains("Should not be written"));
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn escapes_carriage_returns_and_line_feeds_in_component_and_message() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("routeward_logger_crlf_{}", uuid::Uuid::new_v4()));
+        let logger = FileLogger::new(&temp_dir, "RouteWard", true);
+        logger.log(
+            LogLevel::Info,
+            "Comp\nX",
+            "first\r\nforged [ERROR] line\\keep",
+        );
+        logger.flush();
+
+        let date_suffix = Local::now().format("%Y%m%d");
+        let content = fs::read_to_string(temp_dir.join(format!("RouteWard_{date_suffix}.log")))
+            .expect("Log file created");
+        assert_eq!(content.lines().count(), 1, "one call must yield one line");
+        assert!(content.contains(r"[Comp\nX] first\r\nforged [ERROR] line\keep"));
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn requeues_unwritten_lines_when_the_log_directory_cannot_be_created() {
+        let blocker =
+            std::env::temp_dir().join(format!("routeward_logger_block_{}", uuid::Uuid::new_v4()));
+        fs::write(&blocker, b"not a directory").expect("create blocker file");
+
+        let logger = FileLogger::new(&blocker, "RouteWard", true);
+        logger.log(LogLevel::Info, "UnitTest", "first");
+        logger.log(LogLevel::Info, "UnitTest", "second");
+        {
+            let q = logger.inner.queue.lock();
+            assert_eq!(q.len(), 2, "unwritten lines must be kept");
+            assert!(q[0].contains("first") && q[1].contains("second"));
+        }
+
+        logger.inner.requeue_front(vec![
+            "x
+"
+            .to_string();
+            MAX_PENDING_LINES + 5
+        ]);
+        assert_eq!(logger.inner.queue.lock().len(), MAX_PENDING_LINES);
+
+        let _ = fs::remove_file(&blocker);
     }
 
     #[test]

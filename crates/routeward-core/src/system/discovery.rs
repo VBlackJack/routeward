@@ -14,15 +14,15 @@
  * limitations under the License.
  */
 
-use crate::config::ProxyProtocol;
+use crate::config::{ProxyProtocol, SystemConstants};
 use crate::proxy::uri::ProxyUriCodec;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::net::{SocketAddr, TcpStream};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 const LOCAL_PROBE_TIMEOUT_MS: u64 = 100;
-const ROUTEWARD_RESERVED_PORTS: &[u16] = &[10808, 10809, 10810, 10811, 10853, 10854];
 const ENV_PROXY_KEYS: &[&str] = &[
     "ALL_PROXY",
     "HTTPS_PROXY",
@@ -57,12 +57,32 @@ pub struct CurrentNetworkInfo {
     pub kind: String,
 }
 
+/// Loopback ports the daemon itself listens on, derived once from the embedded constants.
+/// Empty when the embedded constants cannot be loaded.
+fn routeward_reserved_ports() -> &'static [u16] {
+    static PORTS: OnceLock<Vec<u16>> = OnceLock::new();
+    PORTS.get_or_init(|| match SystemConstants::load_embedded() {
+        Ok(constants) => {
+            let net = &constants.network;
+            vec![
+                net.default_relay_tcp_port,
+                net.default_relay_http_port,
+                net.default_transparent_tcp_port,
+                net.default_pac_port,
+                net.default_dns_listen_port,
+                net.default_local_name_inspect_port,
+            ]
+        }
+        Err(_) => Vec::new(),
+    })
+}
+
 fn is_routeward_local_port(host: &str, port: u16) -> bool {
     let is_loopback = host.eq_ignore_ascii_case("localhost")
         || host == "127.0.0.1"
         || host == "::1"
         || host == "[::1]";
-    is_loopback && ROUTEWARD_RESERVED_PORTS.contains(&port)
+    is_loopback && routeward_reserved_ports().contains(&port)
 }
 
 /// Parses a proxy string from an environment variable or Windows `ProxyServer` value
@@ -303,6 +323,13 @@ pub fn detect_current_network() -> CurrentNetworkInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reserved_ports_come_from_the_embedded_constants() {
+        let mut ports = routeward_reserved_ports().to_vec();
+        ports.sort_unstable();
+        assert_eq!(ports, vec![10808, 10809, 10810, 10811, 10853, 10854]);
+    }
 
     #[test]
     fn parses_windows_proxy_server_and_skips_routeward_local_relay() {

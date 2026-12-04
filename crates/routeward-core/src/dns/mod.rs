@@ -586,15 +586,31 @@ pub fn detect_system_dns_suffixes() -> Vec<String> {
 
     #[cfg(not(windows))]
     {
-        for path in ["/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"] {
-            if let Ok(content) = std::fs::read_to_string(path) {
-                for parsed in parse_resolv_conf_suffixes(&content) {
-                    push_unique_normalized_suffix(&mut suffixes, &parsed);
-                }
+        if let Ok(constants) = crate::config::SystemConstants::load_embedded() {
+            for parsed in resolv_conf_search_suffixes(&[
+                constants.dns.linux_resolv_conf_path.as_str(),
+                constants.dns.linux_systemd_resolv_conf_path.as_str(),
+            ]) {
+                push_unique_normalized_suffix(&mut suffixes, &parsed);
             }
         }
     }
 
+    suffixes
+}
+
+/// Search suffixes found in the given resolv.conf-style files, in path order, de-duplicated.
+/// Unreadable files are skipped.
+#[cfg(any(not(windows), test))]
+fn resolv_conf_search_suffixes(paths: &[&str]) -> Vec<String> {
+    let mut suffixes = Vec::new();
+    for path in paths {
+        if let Ok(content) = std::fs::read_to_string(path) {
+            for parsed in parse_resolv_conf_suffixes(&content) {
+                push_unique_normalized_suffix(&mut suffixes, &parsed);
+            }
+        }
+    }
     suffixes
 }
 
@@ -776,10 +792,13 @@ fn query_windows_adapter_dns_servers() -> Vec<IpAddr> {
         | GAA_FLAG_SKIP_FRIENDLY_NAME;
 
     let mut buf_len: u32 = INITIAL_BUF_LEN;
-    let mut buffer: Vec<u8> = vec![0u8; buf_len as usize];
+    // The adapter list holds pointers: back the buffer with `u64` so it is 8-byte aligned.
+    let word = std::mem::size_of::<u64>();
+    let mut buffer: Vec<u64> = vec![0u64; (buf_len as usize).div_ceil(word)];
+    let mut succeeded = false;
 
     for _ in 0..MAX_TRIES {
-        buffer.resize(buf_len as usize, 0);
+        buffer.resize((buf_len as usize).div_ceil(word), 0);
         let ret = unsafe {
             GetAdaptersAddresses(
                 AF_UNSPEC as u32,
@@ -790,11 +809,16 @@ fn query_windows_adapter_dns_servers() -> Vec<IpAddr> {
             )
         };
         if ret == NO_ERROR {
+            succeeded = true;
             break;
         }
         if ret != ERROR_BUFFER_OVERFLOW {
             return Vec::new();
         }
+    }
+    if !succeeded {
+        // Never parse a buffer the API did not fill.
+        return Vec::new();
     }
 
     let mut servers = Vec::new();
@@ -999,6 +1023,43 @@ mod tests {
         assert!(engine.is_doh_canary("use-application-dns.net"));
         assert!(engine.is_doh_canary("USE-APPLICATION-DNS.NET."));
         assert!(engine.allocate_or_get("use-application-dns.net").is_none());
+    }
+
+    #[test]
+    fn resolv_conf_search_suffixes_reads_files_in_order_and_skips_missing_ones() {
+        let dir = std::env::temp_dir().join(format!("routeward_resolv_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let first = dir.join("first.conf");
+        let second = dir.join("second.conf");
+        let missing = dir.join("missing.conf");
+        std::fs::write(
+            &first,
+            "search corp.example eng.example
+",
+        )
+        .expect("write first");
+        std::fs::write(
+            &second,
+            "domain eng.example
+search lab.example
+",
+        )
+        .expect("write second");
+
+        let paths = [
+            first.to_str().expect("utf-8 path"),
+            missing.to_str().expect("utf-8 path"),
+            second.to_str().expect("utf-8 path"),
+        ];
+        assert_eq!(
+            resolv_conf_search_suffixes(&paths),
+            vec![
+                "corp.example".to_string(),
+                "eng.example".to_string(),
+                "lab.example".to_string()
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

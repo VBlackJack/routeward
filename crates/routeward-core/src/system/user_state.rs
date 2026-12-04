@@ -59,13 +59,6 @@ pub const DATA_DIR_NAME: &str = "RouteWard";
 const ROUTEWARD_EXECUTABLE_NAMES: [&str; 2] = ["routeward-desktop.exe", "routeward.exe"];
 /// Extension used to find the end of an unquoted executable path.
 const EXE_EXTENSION: &str = ".exe";
-/// Token separating the value type from its data in a `reg query` line.
-const REG_SZ_TOKEN: &str = "REG_SZ";
-const REG_EXPAND_SZ_TOKEN: &str = "REG_EXPAND_SZ";
-const REG_DWORD_TOKEN: &str = "REG_DWORD";
-/// Number of spaces `reg query` puts between the type token and the data.
-const REG_QUERY_DATA_PADDING: usize = 4;
-
 /// Typed registry value, limited to the types the settings above can hold.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
@@ -415,52 +408,6 @@ pub fn autostart_points_to_routeward(command_line: &str) -> bool {
     ROUTEWARD_EXECUTABLE_NAMES
         .iter()
         .any(|name| file_name.eq_ignore_ascii_case(name))
-}
-
-/// Extracts the typed value from `reg query` output, locale-independently: only the type token
-/// and the data after it are read.
-pub fn parse_reg_query_value(stdout: &str) -> Option<RegValue> {
-    for line in stdout.lines() {
-        let line = line.trim_end_matches('\r');
-        // REG_EXPAND_SZ must be tested before REG_SZ is searched: neither contains the other, but
-        // the order keeps the intent explicit.
-        for (token, is_expand) in [(REG_EXPAND_SZ_TOKEN, true), (REG_SZ_TOKEN, false)] {
-            if let Some(idx) = find_type_token(line, token) {
-                let rest = &line[idx + token.len()..];
-                let padding = " ".repeat(REG_QUERY_DATA_PADDING);
-                let data = rest
-                    .strip_prefix(padding.as_str())
-                    .unwrap_or_else(|| rest.trim_start());
-                let data = data.to_string();
-                return Some(if is_expand {
-                    RegValue::ExpandSz(data)
-                } else {
-                    RegValue::Sz(data)
-                });
-            }
-        }
-        if find_type_token(line, REG_DWORD_TOKEN).is_some() {
-            return super::parse_reg_dword_value(line).map(RegValue::Dword);
-        }
-    }
-    None
-}
-
-/// Finds a type token delimited by whitespace (so a value name or data containing the same
-/// letters is not mistaken for it).
-fn find_type_token(line: &str, token: &str) -> Option<usize> {
-    let mut from = 0;
-    while let Some(rel) = line[from..].find(token) {
-        let idx = from + rel;
-        let before_ok = idx > 0 && line[..idx].ends_with(' ');
-        let after = &line[idx + token.len()..];
-        let after_ok = after.is_empty() || after.starts_with(' ');
-        if before_ok && after_ok {
-            return Some(idx);
-        }
-        from = idx + token.len();
-    }
-    None
 }
 
 fn apply_actions<S: UserSettingsStore>(
@@ -1284,9 +1231,7 @@ pub(crate) mod win32 {
         use windows_sys::Win32::Foundation::{
             GetLastError, LocalFree, GENERIC_READ, INVALID_HANDLE_VALUE,
         };
-        use windows_sys::Win32::Security::Authorization::{
-            ConvertSidToStringSidW, GetSecurityInfo, SE_FILE_OBJECT,
-        };
+        use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
         use windows_sys::Win32::Security::{OWNER_SECURITY_INFORMATION, PSID};
         use windows_sys::Win32::Storage::FileSystem::{
             CreateFileW, GetFileInformationByHandle, GetFileType, GetFinalPathNameByHandleW,
@@ -1377,24 +1322,9 @@ pub(crate) mod win32 {
             unsafe { LocalFree(descriptor) };
             return Err("the file has no owner".to_string());
         }
-        let mut sid_text: *mut u16 = std::ptr::null_mut();
         // SAFETY: `owner` points into `descriptor`, which is still alive.
-        let converted = unsafe { ConvertSidToStringSidW(owner, &mut sid_text) };
-        let owner_sid = if converted != 0 && !sid_text.is_null() {
-            // SAFETY: `sid_text` is a NUL-terminated string allocated by the call above.
-            let text = unsafe {
-                let mut len = 0;
-                while *sid_text.add(len) != 0 {
-                    len += 1;
-                }
-                String::from_utf16_lossy(std::slice::from_raw_parts(sid_text, len))
-            };
-            // SAFETY: both pointers were allocated with LocalAlloc by the calls above.
-            unsafe { LocalFree(sid_text.cast()) };
-            text
-        } else {
-            String::new()
-        };
+        let owner_sid =
+            unsafe { crate::config::security::sid_to_string(owner) }.unwrap_or_default();
         // SAFETY: allocated by `GetSecurityInfo`.
         unsafe { LocalFree(descriptor) };
 
@@ -2116,30 +2046,6 @@ mod tests {
             users[&carol].0.get(VALUE_PROXY_SERVER),
             Some(RegValue::Sz("other.example:8080".into()))
         );
-    }
-
-    #[test]
-    fn parses_reg_query_output_for_every_supported_type() {
-        assert_eq!(
-            parse_reg_query_value(
-                "\r\nHKEY_CURRENT_USER\\X\r\n    ProxyServer    REG_SZ    socks=127.0.0.1:1\r\n"
-            ),
-            Some(RegValue::Sz("socks=127.0.0.1:1".into()))
-        );
-        assert_eq!(
-            parse_reg_query_value("    ProxyOverride    REG_SZ    "),
-            Some(RegValue::Sz(String::new()))
-        );
-        assert_eq!(
-            parse_reg_query_value("    ProxyOverride    REG_EXPAND_SZ    %USERPROFILE%;<local>"),
-            Some(RegValue::ExpandSz("%USERPROFILE%;<local>".into()))
-        );
-        assert_eq!(
-            parse_reg_query_value("    ProxyEnable    REG_DWORD    0x1"),
-            Some(RegValue::Dword(1))
-        );
-        assert_eq!(parse_reg_query_value("    X    REG_BINARY    00"), None);
-        assert_eq!(parse_reg_query_value(""), None);
     }
 
     #[test]
