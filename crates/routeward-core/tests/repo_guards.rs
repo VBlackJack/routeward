@@ -98,10 +98,10 @@ const DYNAMIC_LOCALE_KEY_PREFIXES: &[&str] = &[
     "logs.toolbar.filter_",
     // ProxiesView.tsx: `proxies.strategy.mode.${strategy}`
     "proxies.strategy.mode.",
-    // RulesView.tsx, App.tsx, wizard: `${preset.i18nKey}.name|desc` (keys come from configs)
+    // RulesView.tsx, RulePresetGallery.tsx, VisualAppCards.tsx, App.tsx, wizard: `${preset.i18nKey}.name|desc` (keys come from configs)
     "rules.presets.",
     "rules.visual_apps.",
-    // RulesView.tsx: `rules.table.action.${rule.action.type}`
+    // RulesLists.tsx: `rules.table.action.${rule.action.type}`
     "rules.table.action.",
     // ThemeForgeModal.tsx: `themeforge.accents.${accent}` and `themeforge.families.${family}`
     "themeforge.accents.",
