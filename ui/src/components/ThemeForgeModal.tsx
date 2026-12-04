@@ -17,7 +17,7 @@
 import React, { useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Check, Palette, Upload, X } from 'lucide-react';
-import { useThemeForge } from '../theme/ThemeForgeContext';
+import { usesBuiltInPaletteName, useThemeForge } from '../theme/ThemeForgeContext';
 import { AccentTint, ThemeFamily } from '../types/routeward';
 import { ModalContainer } from './ModalContainer';
 
@@ -30,7 +30,9 @@ const FAMILIES: ThemeFamily[] = ['Root', 'Dark', 'Light', 'Alt'];
 export const ThemeForgeModal: React.FC<ThemeForgeModalProps> = ({ onClose }) => {
   const { t } = useTranslation();
   const titleId = useId();
-  const [importError, setImportError] = useState(false);
+  const [importError, setImportError] = useState<'invalid' | 'builtin' | null>(
+    null
+  );
   const {
     palettes,
     accents,
@@ -49,16 +51,22 @@ export const ThemeForgeModal: React.FC<ThemeForgeModalProps> = ({ onClose }) => 
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    setImportError(false);
+    setImportError(null);
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
         const imported = importExternalPalette(reader.result);
-        setImportError(!imported);
+        if (imported) {
+          setImportError(null);
+        } else {
+          setImportError(
+            usesBuiltInPaletteName(reader.result) ? 'builtin' : 'invalid'
+          );
+        }
       }
     };
     reader.onerror = () => {
-      setImportError(true);
+      setImportError('invalid');
     };
     reader.readAsText(file);
   };
@@ -99,10 +107,14 @@ export const ThemeForgeModal: React.FC<ThemeForgeModalProps> = ({ onClose }) => 
           {importError && (
             <div
               role="alert"
-              className="flex items-center gap-2 rounded-tf-md border border-tf-red/40 bg-tf-red/10 px-3 py-2 text-xs text-tf-red"
+              className="flex items-center gap-2 rounded-tf-md border border-tf-red/40 bg-tf-red/10 px-3 py-2 text-xs text-tf-primary"
             >
               <AlertTriangle className="h-4 w-4 shrink-0" />
-              <span>{t('themeforge.modal.import_error')}</span>
+              <span>
+                {importError === 'builtin'
+                  ? t('themeforge.modal.import_builtin_name')
+                  : t('themeforge.modal.import_error')}
+              </span>
             </div>
           )}
           {/* Accent Tint Selector */}

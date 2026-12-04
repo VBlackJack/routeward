@@ -61,3 +61,40 @@ export function useRouteWardFakeIps(): FakeIpEntry[] {
 export function useRouteWardLogs(): LogEntry[] {
   return useSyncExternalStore(subscribeRouteWardClient, getLogsSnapshot);
 }
+
+const getFakeIpCountSnapshot = (): number => routewardClient.listFakeIps().length;
+const getBlockedCountSnapshot = (): number =>
+  routewardClient.getTelemetry().blockedCount;
+
+/** Error details that mark a blocked connection as a proxy or kill-switch failure. */
+const PROXY_FAILURE_DETAIL = /kill-?switch|upstream|proxy|timeout|unreachable/i;
+
+const getRecentKillSwitchFailureSnapshot = (): TrackedConnection | undefined =>
+  routewardClient
+    .listConnections()
+    .find(
+      (c) =>
+        c.status === 'blocked' &&
+        Boolean(c.errorDetail) &&
+        PROXY_FAILURE_DETAIL.test(c.errorDetail || '')
+    );
+
+/** Count only: the caller re-renders when the number changes, not on every tick. */
+export function useRouteWardFakeIpCount(): number {
+  return useSyncExternalStore(subscribeRouteWardClient, getFakeIpCountSnapshot);
+}
+
+/** Count only: the caller re-renders when the number changes, not on every tick. */
+export function useRouteWardBlockedCount(): number {
+  return useSyncExternalStore(subscribeRouteWardClient, getBlockedCountSnapshot);
+}
+
+/** The first connection that failed because of the proxy path, if any. */
+export function useRouteWardRecentKillSwitchFailure():
+  | TrackedConnection
+  | undefined {
+  return useSyncExternalStore(
+    subscribeRouteWardClient,
+    getRecentKillSwitchFailureSnapshot
+  );
+}

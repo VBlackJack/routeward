@@ -50,7 +50,7 @@ export const ConfirmApplyModal: React.FC<ConfirmApplyModalProps> = ({
     >
       <div className="tf-card w-full max-w-md p-6 shadow-2xl">
         <div className="flex items-start gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-tf-lg bg-tf-accent/20 text-tf-accent">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-tf-lg bg-tf-accent/20 text-tf-accent tf-icon-only">
             <ShieldCheck className="h-5 w-5" />
           </div>
           <div>

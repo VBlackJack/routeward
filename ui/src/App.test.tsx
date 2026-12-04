@@ -15,7 +15,7 @@
  */
 
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from './i18n';
 import { App } from './App';
@@ -287,7 +287,14 @@ describe('App navigation and accessible modals', () => {
     expect(screen.queryByText(i18n.t('app.toast.proxy.added'))).not.toBeInTheDocument();
 
     // Error toasts are not auto-dismissed and can be closed explicitly
-    await new Promise((resolve) => setTimeout(resolve, UI_CONFIG.TOAST_DURATION_MS + 200));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(UI_CONFIG.TOAST_DURATION_MS + 200);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
     expect(screen.getByRole('alert')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: i18n.t('app.toast.dismiss') }));
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();

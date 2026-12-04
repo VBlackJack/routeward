@@ -17,7 +17,12 @@
 #   docker build -f tests/linux/systemd/Dockerfile -t routeward-systemd-test .
 # Drive it with tests/linux/systemd/run-systemd-checks.sh (needs --privileged and the host cgroup).
 
-FROM rust:1.97.1-bookworm AS builder
+ARG RUST_VERSION=1.97.1
+FROM rust:${RUST_VERSION}-bookworm AS builder
+ARG RUST_VERSION
+
+# Make cargo use the pinned toolchain instead of the channel in rust-toolchain.toml.
+ENV RUSTUP_TOOLCHAIN=${RUST_VERSION}
 
 RUN apt-get update && apt-get install -y --no-install-recommends dpkg-dev \
     && rm -rf /var/lib/apt/lists/*
@@ -27,7 +32,7 @@ COPY . /workspace
 
 # A Windows checkout may carry CRLF line endings: the packaging scripts and the unit must be LF.
 RUN sed -i 's/\r$//' packaging/linux/* \
-    && cargo build --release -p routeward-cli \
+    && cargo build --release -p routeward-cli --locked \
     && bash packaging/linux/build-deb.sh --target-dir /workspace/target/release --out-dir /out
 
 FROM debian:bookworm

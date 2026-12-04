@@ -19,82 +19,14 @@ use super::watchdog::{
 };
 use super::*;
 
-/// IPv4 ruleset built with the stock ports, encrypted DNS and QUIC blocked, and the default
-/// Fake-IP network.
-fn stock_ipv4_ruleset(upstreams: &[(Ipv4Addr, u16)]) -> String {
-    NftablesInterceptor::build_nft_table_ruleset_with_fake_ip(
-        "routeward",
-        "output",
-        21079,
-        21080,
-        10810,
-        10853,
-        10854,
-        53,
-        853,
-        443,
-        5353,
-        5355,
-        137,
-        true,
-        true,
-        upstreams,
-        default_fake_ip_net_for_tests(),
-    )
-}
-
-/// IPv6 ruleset built with the stock ports, QUIC blocked and no upstream endpoint.
-fn stock_ipv6_ruleset(block_encrypted_dns: bool) -> String {
-    NftablesInterceptor::build_nft_ip6_table_ruleset_with_tproxy(
-        "routeward",
-        "output",
-        21079,
-        21080,
-        10810,
-        10853,
-        10854,
-        53,
-        853,
-        443,
-        5353,
-        5355,
-        block_encrypted_dns,
-        true,
-        &[],
-    )
-}
-
-/// Atomic dual-stack batch built with the stock ports, kill switch off and QUIC blocked.
-fn stock_atomic_batch(upstreams: &[(IpAddr, u16)], block_encrypted_dns: bool) -> String {
-    NftablesInterceptor::build_atomic_replace_ruleset_dual_stack(
-        "routeward",
-        "output",
-        21079,
-        21080,
-        10810,
-        10853,
-        10854,
-        53,
-        853,
-        443,
-        5353,
-        5355,
-        137,
-        false,
-        block_encrypted_dns,
-        true,
-        upstreams,
-        default_fake_ip_net_for_tests(),
-    )
-}
-
 #[test]
 fn builds_expected_nft_ruleset_with_fwmark_loopback_and_upstream_exclusions() {
     let upstreams = vec![
         (Ipv4Addr::new(127, 0, 0, 1), 1080),
         (Ipv4Addr::new(192, 0, 2, 10), 1080),
     ];
-    let ruleset = stock_ipv4_ruleset(&upstreams);
+    let params = TestRulesetParams::from_embedded();
+    let ruleset = params.ipv4_ruleset(true, true, &upstreams, ruleset::default_fake_ip_net());
 
     assert!(ruleset.contains("table ip routeward {"));
     assert!(ruleset.contains("chain output {"));
@@ -118,7 +50,7 @@ fn builds_expected_nft_ruleset_with_fwmark_loopback_and_upstream_exclusions() {
     assert!(ruleset.contains("udp dport 443 reject"));
     assert!(ruleset.contains("udp dport 137 ip daddr !="));
 
-    let ip6_ruleset = stock_ipv6_ruleset(true);
+    let ip6_ruleset = params.ipv6_ruleset(true, true, &[]);
     assert!(ip6_ruleset.contains("table ip6 routeward {"));
     assert!(ip6_ruleset.contains("udp dport 53 redirect to :10853"));
     assert!(ip6_ruleset.contains("tcp dport 53 redirect to :10853"));
@@ -126,16 +58,20 @@ fn builds_expected_nft_ruleset_with_fwmark_loopback_and_upstream_exclusions() {
     assert!(ip6_ruleset.contains("udp dport 853 reject"));
     assert!(ip6_ruleset.contains("tcp dport 853 reject with tcp reset"));
 
-    let ip6_allow_dot = stock_ipv6_ruleset(false);
+    let ip6_allow_dot = params.ipv6_ruleset(false, true, &[]);
     assert!(!ip6_allow_dot.contains("udp dport 853 reject"));
     assert!(!ip6_allow_dot.contains("tcp dport 853 reject"));
 
-    let upstreams_dual: Vec<(IpAddr, u16)> = upstreams
-        .iter()
-        .map(|(ip, port)| (IpAddr::V4(*ip), *port))
-        .collect();
-
-    let atomic_batch = stock_atomic_batch(&upstreams_dual, false);
+    let atomic_batch = params.dual_stack_batch(
+        false,
+        false,
+        true,
+        &upstreams
+            .iter()
+            .map(|(ip, port)| (IpAddr::V4(*ip), *port))
+            .collect::<Vec<_>>(),
+        ruleset::default_fake_ip_net(),
+    );
     assert!(atomic_batch.contains("table ip routeward\ndelete table ip routeward\n"));
     assert!(atomic_batch.contains("table ip6 routeward\ndelete table ip6 routeward\n"));
     assert!(!atomic_batch.contains("udp dport 853 reject\n    }\n}\ntable ip6"));
@@ -246,25 +182,12 @@ fn builds_dual_stack_ip6_nat_tproxy_ruleset_and_parses_sockaddr_in6() {
         (IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)), 1080),
         (IpAddr::V6("2001:db8::10".parse().unwrap()), 1080),
     ];
-    let batch = NftablesInterceptor::build_atomic_replace_ruleset_dual_stack(
-        "routeward",
-        "output",
-        21079,
-        21080,
-        10810,
-        10853,
-        10854,
-        53,
-        853,
-        443,
-        5353,
-        5355,
-        137,
+    let batch = TestRulesetParams::from_embedded().dual_stack_batch(
         true,
         true,
         true,
         &upstreams,
-        default_fake_ip_net_for_tests(),
+        ruleset::default_fake_ip_net(),
     );
     assert!(batch.contains("ip6 daddr 2001:db8::10 tcp dport 1080 return"));
     assert!(batch.contains("ip6 daddr 2001:db8::10 udp dport 1080 return"));
@@ -308,38 +231,17 @@ fn builds_dual_stack_ip6_nat_tproxy_ruleset_and_parses_sockaddr_in6() {
     .is_none());
 }
 
-fn default_fake_ip_net_for_tests() -> Ipv4Net {
-    "198.18.0.0/15".parse().unwrap()
-}
-
 #[test]
 fn fake_ip_drop_rules_follow_the_configured_cidr() {
     let custom: Ipv4Net = "10.77.0.0/16".parse().unwrap();
-    let ruleset = NftablesInterceptor::build_nft_table_ruleset_with_fake_ip(
-        "routeward",
-        "output",
-        21079,
-        21080,
-        10810,
-        10853,
-        10854,
-        53,
-        853,
-        443,
-        5353,
-        5355,
-        137,
-        true,
-        true,
-        &[],
-        custom,
-    );
+    let params = TestRulesetParams::from_embedded();
+    let ruleset = params.ipv4_ruleset(true, true, &[], custom);
     assert!(ruleset.contains("meta mark 21079 ip daddr 10.77.0.0/16 drop"));
     assert!(ruleset.contains("meta mark != 21080 ip daddr 10.77.0.0/16 drop"));
     assert!(!ruleset.contains("198.18.0.0/15"));
 
-    let default_cidr = stock_ipv4_ruleset(&[]);
-    assert!(default_cidr.contains("meta mark 21079 ip daddr 198.18.0.0/15 drop"));
+    let default_net = params.ipv4_ruleset(true, true, &[], ruleset::default_fake_ip_net());
+    assert!(default_net.contains("meta mark 21079 ip daddr 198.18.0.0/15 drop"));
 }
 
 #[test]
@@ -393,17 +295,9 @@ fn ip6_fallback_with_kill_switch_rejects_everything_except_loopback_and_own_mark
     assert!(!rules.contains("echo-request"));
     let nd_pos = rules.find("icmpv6 type").unwrap();
     assert!(nd_pos < rules.find("meta l4proto tcp reject").unwrap());
-    assert!(rules.contains(
-        "        reject
-"
-    ));
+    assert!(rules.contains("        reject\n"));
     let mark_pos = rules.find("meta mark 21079 return").unwrap();
-    let reject_pos = rules
-        .find(
-            "        reject
-",
-        )
-        .unwrap();
+    let reject_pos = rules.find("        reject\n").unwrap();
     assert!(
         mark_pos < reject_pos,
         "own-mark accept must precede the catch-all reject"
@@ -424,10 +318,7 @@ fn ip6_fallback_without_kill_switch_keeps_dns_and_dot_guard_only() {
     );
     assert!(rules.contains("udp dport 53 reject"));
     assert!(rules.contains("tcp dport 853 reject with tcp reset"));
-    assert!(!rules.contains(
-        "        reject
-"
-    ));
+    assert!(!rules.contains("        reject\n"));
     assert!(!rules.contains("l4proto"));
 
     let no_dot = NftablesInterceptor::build_nft_ip6_fallback_guard_ruleset(
@@ -444,10 +335,7 @@ fn ip6_fallback_without_kill_switch_keeps_dns_and_dot_guard_only() {
 
 #[test]
 fn table_listing_membership_is_locale_independent() {
-    let listing = "table inet filter
-table ip routeward
-table ip6 other
-";
+    let listing = "table inet filter\ntable ip routeward\ntable ip6 other\n";
     assert!(NftablesInterceptor::tables_listing_contains(
         listing,
         "ip",
@@ -810,7 +698,12 @@ fn position_of(haystack: &str, needle: &str) -> usize {
 
 #[test]
 fn ip_ruleset_exempts_dns_server_uids_before_the_redirect_and_blocks_listed_ones() {
-    let ruleset = stock_ipv4_ruleset(&[]);
+    let ruleset = TestRulesetParams::from_embedded().ipv4_ruleset(
+        true,
+        true,
+        &[],
+        ruleset::default_fake_ip_net(),
+    );
 
     // Both sets are declared even when empty, so the ruleset loads with no DNS server running.
     assert!(ruleset.contains("set dns_server_uids {\n        type uid;\n    }"));
@@ -842,7 +735,7 @@ fn ip_ruleset_exempts_dns_server_uids_before_the_redirect_and_blocks_listed_ones
 
 #[test]
 fn ip6_ruleset_carries_the_same_dns_server_uid_sets_and_rules() {
-    let ruleset = stock_ipv6_ruleset(true);
+    let ruleset = TestRulesetParams::from_embedded().ipv6_ruleset(true, true, &[]);
     assert!(ruleset.contains("set dns_server_uids {"));
     assert!(ruleset.contains("set dns_server_block_uids {"));
     let exempt = position_of(&ruleset, "meta skuid @dns_server_uids udp dport 53 return");
@@ -859,7 +752,13 @@ fn ip6_ruleset_carries_the_same_dns_server_uid_sets_and_rules() {
 
 #[test]
 fn atomic_replace_batches_declare_the_sets_in_both_tables() {
-    let batch = stock_atomic_batch(&[], false);
+    let batch = TestRulesetParams::from_embedded().dual_stack_batch(
+        false,
+        false,
+        true,
+        &[],
+        ruleset::default_fake_ip_net(),
+    );
     assert_eq!(batch.matches("set dns_server_uids {").count(), 2);
     assert_eq!(batch.matches("set dns_server_block_uids {").count(), 2);
 }

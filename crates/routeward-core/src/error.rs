@@ -24,6 +24,7 @@ pub const ERR_KEY_CHAIN_EMPTY: &str = "errors.proxy.chain_empty";
 pub const ERR_KEY_HANDSHAKE_FAILED: &str = "errors.proxy.handshake_failed";
 pub const ERR_KEY_CONNECTION_TIMEOUT: &str = "errors.proxy.connection_timeout";
 pub const ERR_KEY_AUTH_REJECTED: &str = "errors.proxy.auth_rejected";
+pub const ERR_KEY_CREDENTIALS_REQUIRED: &str = "errors.proxy.credentials_required";
 pub const ERR_KEY_UDP_NOT_SUPPORTED: &str = "errors.proxy.udp_not_supported";
 pub const ERR_KEY_INVALID_URI: &str = "errors.proxy.invalid_uri";
 pub const ERR_KEY_RULE_BLOCKED: &str = "errors.rule.blocked_by_policy";

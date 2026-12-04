@@ -87,7 +87,16 @@ mkdir -p \
     "$STAGE_DIR/usr/share/doc/routeward" \
     "$OUT_DIR"
 
+# The GTK and WebKit runtime libraries are only needed when the desktop app is packaged.
+DESKTOP_DEPENDS=""
+DESKTOP_SUMMARY=""
+if [ -f "$TARGET_DIR/routeward-desktop" ]; then
+    DESKTOP_DEPENDS=", libwebkit2gtk-4.1-0, libgtk-3-0"
+    DESKTOP_SUMMARY=" and desktop UI"
+fi
+
 sed -e "s|@VERSION@|$VERSION|g" -e "s|@ARCH@|$ARCH|g" \
+    -e "s|@DESKTOP_DEPENDS@|$DESKTOP_DEPENDS|g" -e "s|@DESKTOP_SUMMARY@|$DESKTOP_SUMMARY|g" \
     "$SCRIPT_DIR/control.template" > "$STAGE_DIR/DEBIAN/control"
 chmod 0644 "$STAGE_DIR/DEBIAN/control"
 
@@ -96,7 +105,7 @@ install -m 0755 "$SCRIPT_DIR/prerm" "$STAGE_DIR/DEBIAN/prerm"
 install -m 0755 "$SCRIPT_DIR/postrm" "$STAGE_DIR/DEBIAN/postrm"
 
 install -m 0755 "$TARGET_DIR/routeward" "$STAGE_DIR/usr/bin/routeward"
-if [ -f "$TARGET_DIR/routeward-desktop" ]; then
+if [ -n "$DESKTOP_DEPENDS" ]; then
     install -m 0755 "$TARGET_DIR/routeward-desktop" "$STAGE_DIR/usr/bin/routeward-desktop"
 
     # Launcher entry and icons: the desktop cache refresh is done by dpkg triggers.

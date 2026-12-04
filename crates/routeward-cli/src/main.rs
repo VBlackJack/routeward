@@ -30,7 +30,7 @@ use routeward_core::i18n::{locale_from_os_name, os_default_locale, I18nRegistry}
 use routeward_core::interceptor::RouteWardController;
 use routeward_core::ipc::protocol::IpcCommand;
 use routeward_core::ipc::transport::is_daemon_ipc_active;
-use routeward_core::ipc::{wait_for_shutdown_signal, DaemonIpcService, IpcClient};
+use routeward_core::ipc::{wait_for_shutdown_signal, DaemonIpcService, IpcCallError, IpcClient};
 use routeward_core::logger::FileLogger;
 use routeward_core::pac::PacGenerator;
 use routeward_core::rules::ConnectionRequest;
@@ -364,16 +364,42 @@ fn run_cleanup_all_users(
     }
 }
 
-/// Formats a `purge-data` or `cleanup --all-users` failure for stderr: the localized message,
-/// followed by the error and its system detail, except for the privilege refusal whose detail is
-/// already that localized message.
-fn describe_admin_command_error(i18n: &I18nRegistry, err: &RouteWardError) -> String {
-    let message = i18n.t(err.i18n_key());
-    if err.i18n_key() == ERR_KEY_DAEMON_NOT_ELEVATED {
-        message
-    } else {
-        format!("{message}: {err}")
+/// System detail carried by a `RouteWardError`, when it has one that adds to the localized text.
+fn route_ward_error_detail(err: &RouteWardError) -> Option<String> {
+    match err {
+        RouteWardError::ConfigError { detail, .. }
+        | RouteWardError::InterceptorError { detail, .. }
+        | RouteWardError::DaemonError { detail, .. }
+        | RouteWardError::SystemError { detail, .. }
+        | RouteWardError::ProtocolHandshake { detail, .. } => Some(detail.clone()),
+        RouteWardError::ProxyNotFound { proxy_id, .. }
+        | RouteWardError::UdpAssociateUnsupported { proxy_id, .. } => Some(proxy_id.clone()),
+        RouteWardError::InvalidProxyUri { uri, .. } => Some(uri.clone()),
+        RouteWardError::BlockedByPolicy { rule_name, .. } => Some(rule_name.clone()),
+        RouteWardError::Io(io_err) => Some(io_err.to_string()),
+        RouteWardError::EmptyProxyChain { .. }
+        | RouteWardError::ConnectionTimeout { .. }
+        | RouteWardError::AuthenticationRejected { .. } => None,
     }
+}
+
+/// Renders the single line `main` prints for a failed command: the localized message, followed
+/// by the system detail when it is non-empty and not just the localized message again. Commands
+/// never print their own error, so each failure appears once on stderr.
+fn render_cli_error(i18n: &I18nRegistry, err: &(dyn std::error::Error + 'static)) -> String {
+    if let Some(rw) = err.downcast_ref::<RouteWardError>() {
+        let message = i18n.t(rw.i18n_key());
+        return match route_ward_error_detail(rw) {
+            Some(detail) if !detail.is_empty() && detail != message => {
+                format!("{message}: {detail}")
+            }
+            _ => message,
+        };
+    }
+    if let Some(IpcCallError::Transport(_)) = err.downcast_ref::<IpcCallError>() {
+        return i18n.t(routeward_core::error::ERR_KEY_DAEMON_DISCONNECTED);
+    }
+    err.to_string()
 }
 
 /// Runs `routeward purge-data`: removes `%ProgramData%\RouteWard` (Windows only). Requires an
@@ -1026,11 +1052,9 @@ async fn run_daemon_host(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let i18n = I18nRegistry::new(locale);
     if !RouteWardController::detect_admin_or_system() {
-        let msg = i18n.t(ERR_KEY_DAEMON_NOT_ELEVATED);
-        eprintln!("{msg}");
         return Err(RouteWardError::DaemonError {
             key: ERR_KEY_DAEMON_NOT_ELEVATED,
-            detail: msg,
+            detail: i18n.t(ERR_KEY_DAEMON_NOT_ELEVATED),
         }
         .into());
     }
@@ -1038,22 +1062,14 @@ async fn run_daemon_host(
     let fixed_profile_path = constants.ipc.resolve_daemon_profile_path()?;
     let profile = match load_or_init_secure_daemon_profile(&fixed_profile_path) {
         Ok(prof) => prof,
-        Err(err) => {
-            let localized = i18n.t(err.i18n_key());
-            eprintln!("{localized}: {err}");
-            return Err(err.into());
-        }
+        Err(err) => return Err(err.into()),
     };
 
     let controller = RouteWardController::new_daemon(constants, profile, locale);
 
     let service = match DaemonIpcService::bind_with_allowed_sids(controller.clone(), allowed_sids) {
         Ok(svc) => svc,
-        Err(err) => {
-            let localized = controller.i18n.t(err.i18n_key());
-            eprintln!("{localized}: {err}");
-            return Err(err.into());
-        }
+        Err(err) => return Err(err.into()),
     };
 
     let _ = controller.cleanup_orphaned_rules(true);
@@ -1239,11 +1255,9 @@ impl CliArgs {
     }
 }
 
-fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
-    let args = CliArgs::parse();
+fn run_cli(args: CliArgs, locale: String) -> Result<(), Box<dyn std::error::Error>> {
     init_logging(&args.command);
 
-    let locale = args.resolved_locale();
     if let Commands::Service { action } = args.command {
         return handle_service_command(action, &locale);
     }
@@ -1255,10 +1269,13 @@ fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() -> std::process::ExitCode {
-    match run_cli() {
+    let args = CliArgs::parse();
+    let locale = args.resolved_locale();
+    let i18n = I18nRegistry::new(&locale);
+    match run_cli(args, locale) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("Error: {err}");
+            eprintln!("{}", render_cli_error(&i18n, err.as_ref()));
             let code = err
                 .downcast_ref::<RouteWardError>()
                 .map_or(routeward_core::error::DAEMON_EXIT_GENERAL_ERROR, |rw| {
@@ -1335,10 +1352,7 @@ async fn async_main(args: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
 
     if matches!(args.command, Commands::PurgeData) {
         let i18n = I18nRegistry::new(&locale);
-        if let Err(err) = run_purge_data(&constants, &i18n) {
-            eprintln!("{}", describe_admin_command_error(&i18n, &err));
-            return Err(err.into());
-        }
+        run_purge_data(&constants, &i18n)?;
         println!("{}", i18n.t("cli.engine.purge.completed"));
         return Ok(());
     }
@@ -1351,20 +1365,14 @@ async fn async_main(args: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
         }
     ) {
         let i18n = I18nRegistry::new(&locale);
-        if let Err(err) = run_cleanup_all_users(&constants, &i18n) {
-            eprintln!("{}", describe_admin_command_error(&i18n, &err));
-            return Err(err.into());
-        }
+        run_cleanup_all_users(&constants, &i18n)?;
         println!("{}", i18n.t("cli.engine.cleanup.all_users_completed"));
         return Ok(());
     }
 
     if matches!(args.command, Commands::Cleanup { user: true, .. }) {
         let i18n = I18nRegistry::new(&locale);
-        if let Err(err) = run_cleanup_user(&constants) {
-            eprintln!("{}", i18n.t(err.i18n_key()));
-            return Err(err.into());
-        }
+        run_cleanup_user(&constants)?;
         println!("{}", i18n.t("cli.engine.cleanup.user_completed"));
         return Ok(());
     }
@@ -1374,9 +1382,8 @@ async fn async_main(args: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
     {
         let i18n = I18nRegistry::new(&locale);
         let msg = i18n.t(routeward_core::error::ERR_KEY_INTERCEPTOR_NOT_ROOT);
-        eprintln!("{msg}");
         return Err(RouteWardError::DaemonError {
-            key: routeward_core::error::ERR_KEY_DAEMON_NOT_ELEVATED,
+            key: routeward_core::error::ERR_KEY_INTERCEPTOR_NOT_ROOT,
             detail: msg,
         }
         .into());
@@ -1492,11 +1499,7 @@ async fn async_main(args: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
             user: _,
             all_users: _,
         } => {
-            if let Err(err) = run_cleanup(&controller, force, fail_closed_on_crash) {
-                let localized = controller.i18n.t(err.i18n_key());
-                eprintln!("{localized}");
-                return Err(err.into());
-            }
+            run_cleanup(&controller, force, fail_closed_on_crash)?;
             println!("{}", controller.i18n.t("cli.engine.cleanup.completed"));
         }
         Commands::Daemon { .. }
@@ -1512,6 +1515,61 @@ async fn async_main(args: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn render_cli_error_localizes_once_and_appends_distinct_detail() {
+        use routeward_core::error::{
+            RouteWardError, ERR_KEY_CONFIG_LOAD, ERR_KEY_DAEMON_DISCONNECTED,
+            ERR_KEY_DAEMON_NOT_ELEVATED,
+        };
+        use routeward_core::i18n::I18nRegistry;
+        use routeward_core::ipc::IpcCallError;
+
+        let i18n = I18nRegistry::new("en");
+
+        // Detail equal to the localized text is not repeated.
+        let same = RouteWardError::DaemonError {
+            key: ERR_KEY_DAEMON_NOT_ELEVATED,
+            detail: i18n.t(ERR_KEY_DAEMON_NOT_ELEVATED),
+        };
+        assert_eq!(
+            super::render_cli_error(&i18n, &same),
+            i18n.t(ERR_KEY_DAEMON_NOT_ELEVATED)
+        );
+
+        // A distinct detail follows the localized text; no "Error:" prefix, no raw key.
+        let distinct = RouteWardError::ConfigError {
+            key: ERR_KEY_CONFIG_LOAD,
+            detail: "disk on fire".to_string(),
+        };
+        let rendered = super::render_cli_error(&i18n, &distinct);
+        assert_eq!(
+            rendered,
+            format!("{}: disk on fire", i18n.t(ERR_KEY_CONFIG_LOAD))
+        );
+        assert!(!rendered.starts_with("Error:"));
+
+        // An empty detail leaves the localized text alone.
+        let empty = RouteWardError::ConfigError {
+            key: ERR_KEY_CONFIG_LOAD,
+            detail: String::new(),
+        };
+        assert_eq!(
+            super::render_cli_error(&i18n, &empty),
+            i18n.t(ERR_KEY_CONFIG_LOAD)
+        );
+
+        // A transport failure shows the disconnected text, not the raw OS detail.
+        let transport = IpcCallError::Transport("os error 2".to_string());
+        assert_eq!(
+            super::render_cli_error(&i18n, &transport),
+            i18n.t(ERR_KEY_DAEMON_DISCONNECTED)
+        );
+
+        // Anything else is shown as is.
+        let remote = IpcCallError::Protocol("bad reply".to_string());
+        assert_eq!(super::render_cli_error(&i18n, &remote), "bad reply");
+    }
+
     #[test]
     fn locale_resolution_prefers_the_explicit_value_over_the_os() {
         assert_eq!(super::resolve_locale(Some("en"), || "fr"), "en");

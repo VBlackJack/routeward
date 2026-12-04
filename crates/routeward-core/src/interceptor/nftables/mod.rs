@@ -36,6 +36,8 @@ use std::sync::Arc;
 
 mod ruleset;
 #[cfg(test)]
+pub(crate) use ruleset::{default_fake_ip_net, TestRulesetParams};
+#[cfg(test)]
 mod tests;
 mod tproxy;
 mod watchdog;

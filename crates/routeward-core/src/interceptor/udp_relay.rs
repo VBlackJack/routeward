@@ -17,7 +17,7 @@
 use super::dns_handler::DnsReplyCheck;
 use super::policy::{
     block_reason_for_decision, block_reason_for_rule, port_policy_override,
-    FRAGMENTED_UDP_RULE_NAME, LOCAL_NAME_GUARD_RULE_NAME, LOCAL_NAME_PROCESS_NAME,
+    LOCAL_NAME_GUARD_RULE_NAME, LOCAL_NAME_PROCESS_NAME,
 };
 use super::{
     RouteWardController, COMPONENT_DNS, COMPONENT_ENGINE, COMPONENT_PROXY, COMPONENT_TRANSPARENT,
@@ -38,7 +38,6 @@ use crate::telemetry::{
 };
 use chrono::Utc;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
 use uuid::Uuid;
@@ -167,8 +166,8 @@ impl RouteWardController {
     /// Evaluates routing rules for a single UDP datagram and forwards it through a SOCKS5 `UDP ASSOCIATE`
     /// session (`Proxy` / `Chain`) or directly (`Direct`), enforcing per-datagram rule evaluation,
     /// Fake-IP reverse lookup (`ATYP = 0x03`), QUIC (`UDP 443`) and DoQ (`UDP 853`) blocking,
-    /// fragmentation blocking, and Kill-Switch enforcement.
-    #[allow(clippy::too_many_arguments)]
+    /// and Kill-Switch enforcement. Fragmented datagrams never reach this function: the WinDivert
+    /// fragment tracker (`windivert/fragments.rs`) decides their verdict upstream.
     pub async fn forward_udp_datagram(
         &self,
         client_addr: SocketAddr,
@@ -177,7 +176,6 @@ impl RouteWardController {
         pid: u32,
         target: &Socks5UdpTarget,
         payload: &[u8],
-        is_fragmented: bool,
     ) -> RouteWardResult<Vec<u8>> {
         let raw_host = target.host_string();
         let target_port = target.port();
@@ -236,34 +234,6 @@ impl RouteWardController {
             }
             over.apply(&mut eval);
             policy_reason = Some(over.reason);
-        }
-
-        // Decision 3: Fragmented UDP datagram whose rule is Proxy/Chain is blocked when kill switch is active.
-        if is_fragmented
-            && matches!(
-                eval.action,
-                RuleAction::Proxy { .. } | RuleAction::Chain { .. }
-            )
-        {
-            let drop_count = self
-                .fragmented_udp_drop_count
-                .fetch_add(1, Ordering::SeqCst)
-                + 1;
-            self.push_rate_limited_warn(
-                "udp_fragmented_proxy",
-                COMPONENT_ENGINE,
-                format!(
-                    "Fragmented UDP datagram #{drop_count} from PID={} process=\"{}\" -> {}:{} matched proxied rule \"{}\" (v1 does not reassemble IPv4 UDP fragments; killSwitchEnabled={})",
-                    pid, process_name, raw_host, target_port, eval.matched_rule_name, kill_switch_enabled
-                ),
-            );
-            if kill_switch_enabled {
-                eval.matched_rule_name = FRAGMENTED_UDP_RULE_NAME.to_string();
-                eval.action = RuleAction::Block;
-                policy_reason = Some(BlockReason::FragmentedUdpBlocked);
-            } else {
-                eval.action = RuleAction::Direct;
-            }
         }
 
         let effective_target = if let Some(ref dom) = eval.effective_domain {
@@ -807,7 +777,6 @@ impl RouteWardController {
                 pid,
                 &target,
                 payload,
-                false,
             )
             .await
         {
@@ -870,7 +839,6 @@ mod tests {
                     77,
                     &target,
                     b"abcd",
-                    false,
                 )
                 .await
                 .expect("direct datagram");
@@ -942,7 +910,6 @@ mod tests {
                 88,
                 &target,
                 b"ping",
-                false,
             )
             .await;
         assert!(res.is_err(), "UDP over HTTP-only proxy must be rejected");
@@ -971,15 +938,7 @@ mod tests {
         let client = SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 2, 17)), 50125);
         let target = Socks5UdpTarget::Ipv4(std::net::Ipv4Addr::new(8, 8, 8, 8), 9999);
         let res = controller
-            .forward_udp_datagram(
-                client,
-                "blocked-app.exe",
-                None,
-                99,
-                &target,
-                b"drop-me",
-                false,
-            )
+            .forward_udp_datagram(client, "blocked-app.exe", None, 99, &target, b"drop-me")
             .await;
         assert!(res.is_err(), "Block policy must reject UDP datagram");
         assert_eq!(controller.telemetry.snapshot().blocked_count, 1);

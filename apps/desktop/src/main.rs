@@ -161,8 +161,8 @@ fn apply_window_theme(window: &Window, appearance: WindowThemeAppearance) {
 const SESSION_END_SUBCLASS_ID: usize = 1;
 
 /// Window subclass procedure: when Windows confirms the session is ending (logoff or shutdown),
-/// gives the proxy settings back before the process is terminated. The event loop never sees
-/// `WM_ENDSESSION`, so the usual exit path is not reached in that case.
+/// applies the same keep or restore decision as a normal exit before the process is terminated.
+/// The event loop never sees `WM_ENDSESSION`, so the usual exit path is not reached in that case.
 #[cfg(target_os = "windows")]
 unsafe extern "system" fn session_end_subclass_proc(
     hwnd: windows_sys::Win32::Foundation::HWND,
@@ -173,14 +173,17 @@ unsafe extern "system" fn session_end_subclass_proc(
     bridge_ptr: usize,
 ) -> windows_sys::Win32::Foundation::LRESULT {
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{WM_ENDSESSION, WM_NCDESTROY};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        ENDSESSION_LOGOFF, WM_ENDSESSION, WM_NCDESTROY,
+    };
 
     // A non-zero wParam means the session really ends (zero: the end was cancelled).
     if msg == WM_ENDSESSION && wparam != 0 {
         // SAFETY: `bridge_ptr` comes from `Arc::into_raw` in `restore_settings_on_session_end`
         // and that reference is intentionally never released, so it is valid for the whole run.
         let bridge = unsafe { &*(bridge_ptr as *const DesktopCommandBridge) };
-        bridge.restore_system_settings_on_exit();
+        let logoff = (lparam as u32) & ENDSESSION_LOGOFF != 0;
+        bridge.restore_system_settings_on_session_end(logoff);
     }
     if msg == WM_NCDESTROY {
         // The window is going away: detach the hook as the documentation asks. The bridge
@@ -651,17 +654,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let _ = proxy_for_tray.send_event(cmd);
             }),
         )));
+        // Always installed: both calls keep the latest state and publish it once the icon is
+        // registered, which can happen after startup (no taskbar yet, or the shell restarted).
+        let tray_for_bridge = Arc::clone(&tray);
+        bridge.set_tray_callback(Arc::new(move |snapshot| {
+            tray_for_bridge.lock().sync_status(snapshot);
+        }));
+        let tray_for_alerts = Arc::clone(&tray);
+        bridge.set_tray_alert_callback(Arc::new(move |balloon| {
+            tray_for_alerts.lock().show_alert(balloon);
+        }));
         let ready = tray.lock().is_ready();
-        if ready {
-            let tray_for_bridge = Arc::clone(&tray);
-            bridge.set_tray_callback(Arc::new(move |snapshot| {
-                tray_for_bridge.lock().sync_status(snapshot);
-            }));
-            let tray_for_alerts = Arc::clone(&tray);
-            bridge.set_tray_alert_callback(Arc::new(move |balloon| {
-                tray_for_alerts.lock().show_alert(balloon);
-            }));
-        }
         (tray, ready)
     };
     #[cfg(not(target_os = "windows"))]
@@ -800,12 +803,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // The single-instance guard lives as long as the event loop.
         #[cfg(target_os = "windows")]
         let _ = &single_instance;
+        // Read live: the icon can appear after startup and vanish with the shell.
+        #[cfg(target_os = "windows")]
+        let tray_is_ready = || tray_handle.lock().is_ready();
+        #[cfg(not(target_os = "windows"))]
+        let tray_is_ready = || false;
         match event {
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                if tray_ready {
+                if tray_is_ready() {
                     window.set_visible(false);
                     bridge_for_loop.notify_close_to_tray_once();
                 } else {
@@ -820,7 +828,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     window.set_maximized(!window.is_maximized());
                 }
                 DesktopWindowCommand::Close => {
-                    if tray_ready {
+                    if tray_is_ready() {
                         window.set_visible(false);
                         bridge_for_loop.notify_close_to_tray_once();
                     } else {

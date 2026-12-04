@@ -68,12 +68,14 @@ pub fn parse_since(i18n: &I18nRegistry, raw: &str) -> Result<Duration, String> {
         )
     };
     let trimmed = raw.trim();
-    let (digits, unit) = trimmed.split_at(trimmed.len().saturating_sub(1));
+    // The unit is one ASCII letter: split on the last char boundary, never on a byte index.
+    let unit = trimmed.chars().next_back().ok_or_else(invalid)?;
+    let digits = &trimmed[..trimmed.len() - unit.len_utf8()];
     let seconds_per_unit = match unit {
-        "s" => 1,
-        "m" => SECONDS_PER_MINUTE,
-        "h" => SECONDS_PER_HOUR,
-        "d" => SECONDS_PER_DAY,
+        's' => 1,
+        'm' => SECONDS_PER_MINUTE,
+        'h' => SECONDS_PER_HOUR,
+        'd' => SECONDS_PER_DAY,
         _ => return Err(invalid()),
     };
     let amount: u64 = digits.parse().map_err(|_| invalid())?;
@@ -314,6 +316,14 @@ mod tests {
             last_connection_id: "c".to_string(),
             last_pid: 1,
             last_error_detail: None,
+        }
+    }
+
+    #[test]
+    fn since_rejects_multibyte_input_without_panicking() {
+        let i18n = english();
+        for bad in ["5\u{e9}", "5\u{20ac}", "\u{20ac}", "\u{1f600}5m\u{1f600}"] {
+            assert!(parse_since(&i18n, bad).is_err(), "{bad}");
         }
     }
 

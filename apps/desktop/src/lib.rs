@@ -33,7 +33,7 @@ use routeward_core::config::{ProfileConfig, SystemConstants, ThemeForgeCatalog};
 
 pub use routes::{
     handle_api_route, http_status_line, serve_loopback_api_connection,
-    serve_loopback_http_connection, HTTP_REQ_BUFFER_BYTES, INDEX_CONTENT_SECURITY_POLICY,
+    serve_loopback_http_connection, INDEX_CONTENT_SECURITY_POLICY,
 };
 pub use security::{
     constant_time_eq, extract_json_body, validate_loopback_http_request,
@@ -84,6 +84,9 @@ pub struct WindowThemeAppearance {
 /// Parses `#RRGGBB` or `#AARRGGBB` CSS hex into Win32 `COLORREF` (`0x00BBGGRR`).
 pub fn parse_hex_colorref(raw: &str) -> Option<u32> {
     let clean = raw.trim().trim_start_matches('#');
+    if !clean.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
     let rgb = match clean.len() {
         6 => clean,
         8 => &clean[2..],

@@ -44,7 +44,7 @@ pub async fn stream_sse_events(
     bridge.log_info("Opening SSE event stream (/api/events)");
 
     let mut rx = bridge.subscribe_events();
-    let allowed_origin = format!("http://127.0.0.1:{bound_port}");
+    let allowed_origin = crate::security::loopback_origin(bound_port);
     let preamble_padding = " ".repeat(2048);
     let header = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-store, no-cache, must-revalidate, no-transform\r\nX-Content-Type-Options: nosniff\r\nAccess-Control-Allow-Origin: {allowed_origin}\r\nConnection: keep-alive\r\n\r\n: connected {preamble_padding}\n\n"

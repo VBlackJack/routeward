@@ -35,14 +35,14 @@ use crate::dns::LocalNameQueryDecision;
 use crate::interceptor::nat::{
     build_forged_ipv4_icmp_port_unreachable, build_forged_ipv4_tcp_rst,
     build_forged_ipv4_udp_reply, build_forged_ipv6_icmpv6_port_unreachable,
-    build_forged_ipv6_tcp_rst, build_forged_ipv6_udp_reply, is_ipv4_packet_fragmented,
-    is_non_first_ip_fragment, is_private_or_local_ipv4, parse_ipv4_tcp_meta, parse_ipv4_udp_meta,
-    parse_ipv6_tcp_meta, parse_ipv6_transport_meta, parse_udp_fragment_meta,
-    reflect_outbound_ipv6_to_local_relay, reflect_outbound_to_local_relay,
-    reflect_relay_reply_ipv6_to_client, reflect_relay_reply_to_client, Ipv4TcpPacketMeta,
-    Ipv4UdpPacketMeta, Ipv6TransportPacketMeta, NatSessionEntry, PendingSynOutcome,
-    PendingSynQueue, PendingUdpOutcome, PendingUdpQueue, PidResolutionSource, SocketKey,
-    UdpFragmentKind, UdpFragmentMeta, UdpFragmentVerdict, IPPROTO_TCP, IPPROTO_UDP,
+    build_forged_ipv6_tcp_rst, build_forged_ipv6_udp_reply, is_non_first_ip_fragment,
+    is_private_or_local_ipv4, parse_ipv4_tcp_meta, parse_ipv4_udp_meta, parse_ipv6_tcp_meta,
+    parse_ipv6_transport_meta, parse_udp_fragment_meta, reflect_outbound_ipv6_to_local_relay,
+    reflect_outbound_to_local_relay, reflect_relay_reply_ipv6_to_client,
+    reflect_relay_reply_to_client, Ipv4TcpPacketMeta, Ipv4UdpPacketMeta, Ipv6TransportPacketMeta,
+    NatSessionEntry, PendingSynOutcome, PendingSynQueue, PendingUdpOutcome, PendingUdpQueue,
+    PidResolutionSource, SocketKey, UdpFragmentKind, UdpFragmentMeta, UdpFragmentVerdict,
+    IPPROTO_TCP, IPPROTO_UDP,
 };
 #[cfg(windows)]
 use crate::process::ProcessResolver;
@@ -119,10 +119,7 @@ mod worker;
 pub use ffi::WinDivertAddress;
 #[cfg(windows)]
 use ffi::WinDivertApi;
-pub use filters::{
-    build_network_filter_string, build_network_filter_string_full,
-    should_block_outbound_ipv6_dns_or_dot, should_block_outbound_ipv6_dot,
-};
+pub use filters::{build_network_filter_string_full, should_block_outbound_ipv6_dot};
 
 #[cfg(windows)]
 struct ActiveHandles {
@@ -329,19 +326,10 @@ impl Interceptor for WinDivertInterceptor {
         }
 
         let net_consts = &controller.constants.network;
-        let dns_port = controller.constants.dns.dns_standard_port;
-        let dot_port = controller.constants.dns.dns_over_tls_port;
         let api = Self::load_dynamic_api(&net_consts.windivert_dll_paths)?;
 
         let sock_filter = CString::new(SOCKET_FILTER_TCP_OUTBOUND).expect("valid CString");
-        let net_filter_str = build_network_filter_string_full(
-            dns_port,
-            dot_port,
-            net_consts.quic_default_port,
-            net_consts.mdns_standard_port,
-            net_consts.llmnr_standard_port,
-            net_consts.netbios_ns_standard_port,
-        );
+        let net_filter_str = build_network_filter_string_full();
         let net_filter = CString::new(net_filter_str).expect("valid CString");
 
         let socket_handle = unsafe {
@@ -552,7 +540,6 @@ impl Interceptor for WinDivertInterceptor {
                         PendingUdpOutcome::Resolved {
                             payload: (pkt, addr),
                             meta,
-                            is_fragmented,
                             pid,
                             source,
                         } => {
@@ -565,7 +552,6 @@ impl Interceptor for WinDivertInterceptor {
                                 &pkt,
                                 &addr,
                                 meta,
-                                is_fragmented,
                                 Some((pid, source)),
                             );
                         }
@@ -724,16 +710,7 @@ impl Interceptor for WinDivertInterceptor {
         };
 
         let net_consts = &controller.constants.network;
-        let dns_port = controller.constants.dns.dns_standard_port;
-        let dot_port = controller.constants.dns.dns_over_tls_port;
-        let net_filter_str = build_network_filter_string_full(
-            dns_port,
-            dot_port,
-            net_consts.quic_default_port,
-            net_consts.mdns_standard_port,
-            net_consts.llmnr_standard_port,
-            net_consts.netbios_ns_standard_port,
-        );
+        let net_filter_str = build_network_filter_string_full();
         let net_filter = CString::new(net_filter_str).expect("valid CString");
 
         // Open the new WinDivert network handle and start its reflection worker BEFORE closing the old handle,
@@ -794,11 +771,17 @@ impl Interceptor for WinDivertInterceptor {
             if let Some(handles) = self.handles.lock().take() {
                 unsafe {
                     let sock = handles.socket_handle as *mut c_void;
-                    let net = handles.network_handle.load(Ordering::SeqCst) as *mut c_void;
+                    // Publish "no handle" before closing so concurrent senders (which load the shared
+                    // value and skip a null one) stop using it. A sender that loaded the value just
+                    // before this swap can still race the close: this narrows the window, it does not
+                    // close it completely.
+                    let net = handles.network_handle.swap(0, Ordering::SeqCst) as *mut c_void;
                     let _ = (handles.api.shutdown)(sock, WINDIVERT_SHUTDOWN_BOTH);
                     let _ = (handles.api.close)(sock);
-                    let _ = (handles.api.shutdown)(net, WINDIVERT_SHUTDOWN_BOTH);
-                    let _ = (handles.api.close)(net);
+                    if !net.is_null() {
+                        let _ = (handles.api.shutdown)(net, WINDIVERT_SHUTDOWN_BOTH);
+                        let _ = (handles.api.close)(net);
+                    }
                 }
                 Self::remove_scoped_firewall_rule(&handles.firewall_rule_name, &handles.telemetry);
             }

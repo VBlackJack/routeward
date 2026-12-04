@@ -15,9 +15,10 @@
  */
 
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '../i18n';
+import { THEMEFORGE_CATALOG_DATA } from '../config/constants';
 import { ThemeForgeProvider } from '../theme/ThemeForgeContext';
 import { CommandPaletteModal } from './CommandPaletteModal';
 import { ThemeForgeModal } from './ThemeForgeModal';
@@ -122,5 +123,25 @@ describe('ThemeForgeModal', () => {
     expect(buttons.length).toBeGreaterThan(4);
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the invalid message, not the rename one, for an invalid file with a built-in name', async () => {
+    const { container } = render(
+      <ThemeForgeProvider>
+        <ThemeForgeModal onClose={vi.fn()} />
+      </ThemeForgeProvider>
+    );
+    const builtInName = (THEMEFORGE_CATALOG_DATA.palettes as { name: string }[])[0].name;
+    const file = new File(
+      [JSON.stringify({ version: 1, name: builtInName, colors: { Accent: 'nope' } })],
+      'palette.json',
+      { type: 'application/json' }
+    );
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [file] } });
+
+    const alert = await waitFor(() => screen.getByRole('alert'));
+    expect(alert).toHaveTextContent(i18n.t('themeforge.modal.import_error'));
+    expect(alert).not.toHaveTextContent(i18n.t('themeforge.modal.import_builtin_name'));
   });
 });

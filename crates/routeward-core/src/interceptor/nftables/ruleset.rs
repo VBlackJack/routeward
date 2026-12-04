@@ -20,7 +20,7 @@ use super::*;
 pub(super) const DEFAULT_FAKE_IP_CIDR: &str = "198.18.0.0/15";
 
 /// Parses [`DEFAULT_FAKE_IP_CIDR`] into an [`Ipv4Net`].
-pub(super) fn default_fake_ip_net() -> Ipv4Net {
+pub(crate) fn default_fake_ip_net() -> Ipv4Net {
     DEFAULT_FAKE_IP_CIDR
         .parse()
         .expect("DEFAULT_FAKE_IP_CIDR is a valid IPv4 CIDR")
@@ -80,15 +80,8 @@ pub(super) fn build_dns_server_uid_elements(
 }
 
 impl NftablesInterceptor {
-    /// Generates the dedicated IPv4 `nftables` ruleset including:
-    /// - DNS port 53 (UDP and TCP) redirection to `dns_listen_port`
-    /// - Outbound UDP marking (`tproxy_fwmark`) in `route_output` and `TPROXY` interception in `prerouting`
-    ///   on `127.0.0.1:<local_name_inspect_port>` (`10854`), covering general UDP as well as mDNS (`5353`)
-    ///   and LLMNR (`5355`) without source port rewriting
-    /// - optional DoT/DoQ (`UDP 853`) and QUIC (`UDP 443`) `reject` (ICMPv4 Port Unreachable)
-    /// - NetBIOS-NS (`UDP 137`) drop toward non-local/public IPv4 addresses
-    ///
-    /// Uses the configured Fake-IP network for the kernel egress drop rules.
+    /// Generates the dedicated IPv4 `nftables` ruleset with explicit `tproxy_fwmark` and the
+    /// configured Fake-IP network used by the kernel egress drop rules.
     #[allow(clippy::too_many_arguments)]
     pub fn build_nft_table_ruleset_with_fake_ip(
         table_name: &str,
@@ -331,10 +324,7 @@ impl NftablesInterceptor {
         script
     }
 
-    /// Builds a single atomic `nft -f -` transaction script that replaces both `table ip <table_name>`
-    /// and `table ip6 <table_name>` in one kernel commit without any permissive window.
-    ///
-    /// Carries both IPv4 and IPv6 upstream endpoints.
+    /// Builds an atomic `nft -f -` batch transaction carrying both IPv4 and IPv6 upstream endpoints.
     #[allow(clippy::too_many_arguments)]
     pub fn build_atomic_replace_ruleset_dual_stack(
         table_name: &str,
@@ -414,5 +404,134 @@ impl NftablesInterceptor {
         ));
         let _ = kill_switch_enabled;
         batch
+    }
+}
+
+/// Test-only access to the production ruleset builders with the parameters the daemon derives
+/// from the embedded [`SystemConstants`] (the same fields `NftablesInterceptor::apply` reads).
+#[cfg(test)]
+pub(crate) struct TestRulesetParams {
+    pub(crate) table_name: String,
+    pub(crate) chain_name: String,
+    pub(crate) fwmark: u32,
+    pub(crate) tproxy_fwmark: u32,
+    pub(crate) relay_port: u16,
+    pub(crate) dns_listen_port: u16,
+    pub(crate) local_name_inspect_port: u16,
+    pub(crate) dns_standard_port: u16,
+    pub(crate) dot_port: u16,
+    pub(crate) quic_port: u16,
+    pub(crate) mdns_port: u16,
+    pub(crate) llmnr_port: u16,
+    pub(crate) netbios_ns_port: u16,
+}
+
+#[cfg(test)]
+impl TestRulesetParams {
+    /// Reads every port and firewall mark from `SystemConstants::load_embedded()`.
+    pub(crate) fn from_embedded() -> Self {
+        let constants = crate::config::SystemConstants::load_embedded().expect("SystemConstants");
+        let net = &constants.network;
+        Self {
+            table_name: net.linux_nft_table_name.clone(),
+            chain_name: net.linux_nft_chain_name.clone(),
+            fwmark: net.linux_fwmark,
+            tproxy_fwmark: net.linux_tproxy_fwmark,
+            relay_port: net.default_transparent_tcp_port,
+            dns_listen_port: net.default_dns_listen_port,
+            local_name_inspect_port: net.default_local_name_inspect_port,
+            dns_standard_port: constants.dns.dns_standard_port,
+            dot_port: constants.dns.dns_over_tls_port,
+            quic_port: net.quic_default_port,
+            mdns_port: net.mdns_standard_port,
+            llmnr_port: net.llmnr_standard_port,
+            netbios_ns_port: net.netbios_ns_standard_port,
+        }
+    }
+
+    /// Production IPv4 table builder.
+    pub(crate) fn ipv4_ruleset(
+        &self,
+        block_encrypted_dns: bool,
+        block_quic_udp_443: bool,
+        upstream_endpoints: &[(Ipv4Addr, u16)],
+        fake_ip_net: Ipv4Net,
+    ) -> String {
+        NftablesInterceptor::build_nft_table_ruleset_with_fake_ip(
+            &self.table_name,
+            &self.chain_name,
+            self.fwmark,
+            self.tproxy_fwmark,
+            self.relay_port,
+            self.dns_listen_port,
+            self.local_name_inspect_port,
+            self.dns_standard_port,
+            self.dot_port,
+            self.quic_port,
+            self.mdns_port,
+            self.llmnr_port,
+            self.netbios_ns_port,
+            block_encrypted_dns,
+            block_quic_udp_443,
+            upstream_endpoints,
+            fake_ip_net,
+        )
+    }
+
+    /// Production IPv6 table builder.
+    pub(crate) fn ipv6_ruleset(
+        &self,
+        block_encrypted_dns: bool,
+        block_quic_udp_443: bool,
+        upstream_v6_endpoints: &[(Ipv6Addr, u16)],
+    ) -> String {
+        NftablesInterceptor::build_nft_ip6_table_ruleset_with_tproxy(
+            &self.table_name,
+            &self.chain_name,
+            self.fwmark,
+            self.tproxy_fwmark,
+            self.relay_port,
+            self.dns_listen_port,
+            self.local_name_inspect_port,
+            self.dns_standard_port,
+            self.dot_port,
+            self.quic_port,
+            self.mdns_port,
+            self.llmnr_port,
+            block_encrypted_dns,
+            block_quic_udp_443,
+            upstream_v6_endpoints,
+        )
+    }
+
+    /// Production dual-stack atomic replace batch.
+    pub(crate) fn dual_stack_batch(
+        &self,
+        kill_switch_enabled: bool,
+        block_encrypted_dns: bool,
+        block_quic_udp_443: bool,
+        upstream_endpoints: &[(IpAddr, u16)],
+        fake_ip_net: Ipv4Net,
+    ) -> String {
+        NftablesInterceptor::build_atomic_replace_ruleset_dual_stack(
+            &self.table_name,
+            &self.chain_name,
+            self.fwmark,
+            self.tproxy_fwmark,
+            self.relay_port,
+            self.dns_listen_port,
+            self.local_name_inspect_port,
+            self.dns_standard_port,
+            self.dot_port,
+            self.quic_port,
+            self.mdns_port,
+            self.llmnr_port,
+            self.netbios_ns_port,
+            kill_switch_enabled,
+            block_encrypted_dns,
+            block_quic_udp_443,
+            upstream_endpoints,
+            fake_ip_net,
+        )
     }
 }

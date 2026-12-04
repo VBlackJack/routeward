@@ -28,7 +28,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $resolvedTargetDir = if ([System.IO.Path]::IsPathRooted($TargetDir)) {
     $TargetDir
 } else {
@@ -109,7 +109,7 @@ try {
     if (Test-Path -LiteralPath $zipPath) {
         Remove-Item -LiteralPath $zipPath -Force
     }
-    Compress-Archive -Path (Join-Path $stageDir '*') -DestinationPath $zipPath -CompressionLevel Optimal
+    Compress-Archive -LiteralPath (Get-ChildItem -LiteralPath $stageDir -Force).FullName -DestinationPath $zipPath -CompressionLevel Optimal
 
     $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     # LF line ending so `sha256sum -c` accepts the sidecar on every platform.

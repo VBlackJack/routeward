@@ -33,6 +33,9 @@ pub struct WindowsServiceStatus {
     pub state: String,
     pub pid: Option<u32>,
     pub binary_path: Option<String>,
+    /// True when the service start type is automatic (it starts at boot).
+    #[serde(default)]
+    pub auto_start: bool,
 }
 
 /// SIDs allowed to hold write-class rights on the directory of the service binary:
@@ -440,7 +443,13 @@ mod win32_impl {
         Ok(())
     }
 
-    fn query_service_binary_path(svc_handle: SC_HANDLE) -> Option<String> {
+    /// Facts read from one `QueryServiceConfigW` call.
+    struct ServiceConfigInfo {
+        binary_path: Option<String>,
+        auto_start: bool,
+    }
+
+    fn query_service_config(svc_handle: SC_HANDLE) -> Option<ServiceConfigInfo> {
         unsafe {
             let mut needed: u32 = 0;
             let _ = QueryServiceConfigW(svc_handle, null_mut(), 0, &mut needed);
@@ -450,29 +459,35 @@ mod win32_impl {
             {
                 return None;
             }
-            let mut buf =
-                vec![0u8; needed.max(std::mem::size_of::<QUERY_SERVICE_CONFIGW>() as u32) as usize];
+            // A `u64` buffer keeps the structure 8-byte aligned, as the Win32 type requires.
+            let byte_len = needed.max(std::mem::size_of::<QUERY_SERVICE_CONFIGW>() as u32) as usize;
+            let mut buf = vec![0u64; byte_len.div_ceil(std::mem::size_of::<u64>())];
             if QueryServiceConfigW(
                 svc_handle,
                 buf.as_mut_ptr() as *mut QUERY_SERVICE_CONFIGW,
-                buf.len() as u32,
+                (buf.len() * std::mem::size_of::<u64>()) as u32,
                 &mut needed,
             ) == 0
             {
                 return None;
             }
             let cfg = &*(buf.as_ptr() as *const QUERY_SERVICE_CONFIGW);
-            if cfg.lpBinaryPathName.is_null() {
-                return None;
-            }
-            let mut len = 0usize;
-            while *cfg.lpBinaryPathName.add(len) != 0 {
-                len += 1;
-            }
-            Some(String::from_utf16_lossy(std::slice::from_raw_parts(
-                cfg.lpBinaryPathName,
-                len,
-            )))
+            let binary_path = if cfg.lpBinaryPathName.is_null() {
+                None
+            } else {
+                let mut len = 0usize;
+                while *cfg.lpBinaryPathName.add(len) != 0 {
+                    len += 1;
+                }
+                Some(String::from_utf16_lossy(std::slice::from_raw_parts(
+                    cfg.lpBinaryPathName,
+                    len,
+                )))
+            };
+            Some(ServiceConfigInfo {
+                binary_path,
+                auto_start: cfg.dwStartType == SERVICE_AUTO_START,
+            })
         }
     }
 
@@ -497,6 +512,7 @@ mod win32_impl {
                 ),
             });
         }
+        let config = query_service_config(svc_handle);
         Ok(WindowsServiceStatus {
             service_name: WINDOWS_SERVICE_NAME.to_string(),
             display_name: WINDOWS_SERVICE_DISPLAY_NAME.to_string(),
@@ -507,7 +523,8 @@ mod win32_impl {
             } else {
                 None
             },
-            binary_path: query_service_binary_path(svc_handle),
+            auto_start: config.as_ref().is_some_and(|c| c.auto_start),
+            binary_path: config.and_then(|c| c.binary_path),
         })
     }
 
@@ -958,6 +975,7 @@ mod win32_impl {
                     state: "not_installed".to_string(),
                     pid: None,
                     binary_path: None,
+                    auto_start: false,
                 });
             }
             return Err(RouteWardError::DaemonError {

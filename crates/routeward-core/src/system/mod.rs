@@ -71,23 +71,8 @@ pub fn autostart_command_line(exe_path: &str) -> String {
     )
 }
 
-/// Token `reg query` prints for a DWORD value; it is not localized.
-const REG_DWORD_TYPE_TOKEN: &str = "REG_DWORD";
-
-/// Extracts the numeric data of a `reg query` DWORD value line, locale-independently.
-///
-/// Only the `REG_DWORD` type token and the `0x` hexadecimal data are inspected; the value name
-/// and any surrounding text are ignored. Returns `None` when no DWORD line is present.
-fn parse_reg_dword_value(stdout: &str) -> Option<u32> {
-    stdout.lines().find_map(|line| {
-        let idx = line.find(REG_DWORD_TYPE_TOKEN)?;
-        let data = line[idx + REG_DWORD_TYPE_TOKEN.len()..].trim();
-        let hex = data
-            .strip_prefix("0x")
-            .or_else(|| data.strip_prefix("0X"))?;
-        u32::from_str_radix(hex.split_whitespace().next()?, 16).ok()
-    })
-}
+/// Name of the background thread that waits on a launched child process.
+const REAPER_THREAD_NAME: &str = "routeward-child-reaper";
 
 /// Resolves `<System32>\<exe_name>` through `GetSystemDirectoryW`.
 ///
@@ -514,8 +499,18 @@ impl SystemProxyManager {
                 detail: format!("cannot start {trimmed_exe}: {err}"),
             })?;
 
+        let pid = child.id();
+        // Reap the child when it exits so it never lingers as a zombie on Unix. A failure to
+        // start the reaper only delays reaping, so it never fails the launch.
+        let _ = std::thread::Builder::new()
+            .name(REAPER_THREAD_NAME.to_string())
+            .spawn(move || {
+                let mut child = child;
+                let _ = child.wait();
+            });
+
         Ok(LaunchedProcessReport {
-            pid: child.id(),
+            pid,
             command: format_display_command(trimmed_exe, args),
             proxy_endpoint: socks_endpoint.to_string(),
         })
@@ -586,30 +581,6 @@ mod tests {
         let err = SystemProxyManager::set_system_pac(true, "https://evil.example/p.pac")
             .expect_err("foreign PAC URL must be refused");
         assert_eq!(err.i18n_key(), ERR_KEY_SYSTEM_PAC_URL_INVALID);
-    }
-
-    #[test]
-    fn parses_reg_dword_enabled_and_disabled() {
-        let on =
-            "\r\nHKEY_CURRENT_USER\\Software\\X\r\n    ProxyEnable    REG_DWORD    0x1\r\n\r\n";
-        let off = "    ProxyEnable    REG_DWORD    0x0";
-        assert_eq!(parse_reg_dword_value(on), Some(1));
-        assert_eq!(parse_reg_dword_value(off), Some(0));
-    }
-
-    #[test]
-    fn parses_reg_dword_ignores_localized_text_and_rejects_other_types() {
-        let fr = "Valeur ProxyEnable\n    ProxyEnable    REG_DWORD    0x00000001\n";
-        assert_eq!(parse_reg_dword_value(fr), Some(1));
-        assert_eq!(
-            parse_reg_dword_value("    AutoConfigURL    REG_SZ    http://x"),
-            None
-        );
-        assert_eq!(
-            parse_reg_dword_value("    ProxyEnable    REG_DWORD    garbage"),
-            None
-        );
-        assert_eq!(parse_reg_dword_value(""), None);
     }
 
     #[cfg(windows)]

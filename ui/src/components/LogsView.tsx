@@ -193,7 +193,7 @@ export const LogsView: React.FC<LogsViewProps> = ({
         <button
           type="button"
           onClick={onClear}
-          className="tf-surface-alt flex items-center gap-1.5 px-3 py-1.5 text-xs text-tf-secondary hover:text-tf-red"
+          className="tf-surface-alt flex items-center gap-1.5 px-3 py-1.5 text-xs text-tf-secondary hover:text-tf-primary"
         >
           <Trash2 className="h-3.5 w-3.5" />
           {t('logs.toolbar.clear')}
@@ -338,7 +338,7 @@ export const LogsView: React.FC<LogsViewProps> = ({
                     <span
                       className={`rounded px-2 py-0.5 text-[10px] font-bold ${
                         entry.level === 'ERROR'
-                          ? 'bg-tf-red/20 text-tf-red'
+                          ? 'bg-tf-red/20 text-tf-primary'
                           : entry.level === 'WARN'
                             ? 'bg-tf-orange/20 text-tf-orange'
                             : 'bg-tf-cyan/20 text-tf-cyan'

@@ -12,7 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-FROM rust:1.97.1-bookworm
+ARG RUST_VERSION=1.97.1
+FROM rust:${RUST_VERSION}-bookworm
+ARG RUST_VERSION
+
+# Make cargo use the pinned toolchain instead of the channel in rust-toolchain.toml.
+ENV RUSTUP_TOOLCHAIN=${RUST_VERSION}
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     nftables \
@@ -36,9 +41,9 @@ RUN sed -i 's/\r$//' /workspace/tests/linux/run-scenarios.sh /workspace/tests/li
     && chmod +x /workspace/tests/linux/run-scenarios.sh /workspace/tests/linux/mock_servers.py
 
 RUN cargo fmt --check \
-    && cargo clippy -p routeward-core -p routeward-cli --all-targets -- -D warnings \
-    && cargo test -p routeward-core -p routeward-cli \
-    && cargo build --release -p routeward-cli \
-    && cargo build --release -p routeward-core --example socks5_udp_test_server
+    && cargo clippy -p routeward-core -p routeward-cli --all-targets --locked -- -D warnings \
+    && cargo test -p routeward-core -p routeward-cli --locked \
+    && cargo build --release -p routeward-cli --locked \
+    && cargo build --release -p routeward-core --example socks5_udp_test_server --locked
 
 CMD ["/workspace/tests/linux/run-scenarios.sh"]

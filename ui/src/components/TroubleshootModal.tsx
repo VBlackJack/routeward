@@ -26,7 +26,7 @@ import { TrackedConnection } from '../types/routeward';
 import { UI_CONFIG } from '../config/constants';
 import { ModalContainer } from './ModalContainer';
 
-interface TroubleshootModalProps {
+export interface TroubleshootModalProps {
   connections: TrackedConnection[];
   /** Shared protection state, used to explain an empty list (paused, stopped). */
   health?: ProtectionHealth;

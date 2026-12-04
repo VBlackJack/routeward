@@ -45,6 +45,10 @@ import { ExperienceMode } from './QuickSetupWizardModal';
 import { UI_CONFIG } from '../config/constants';
 import { generateClientId, routewardClient } from '../services/ipc';
 import {
+  ProxyEndpointFields,
+  storedPasswordNeedsReentry
+} from '../services/proxyCredentials';
+import {
   normalizeProxyImportText,
   parseLooseProxyLink,
   planProxyRemoval,
@@ -175,6 +179,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
   const [protocolTouched, setProtocolTouched] = useState(false);
   const [quickPasteInvalid, setQuickPasteInvalid] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [passwordReentryError, setPasswordReentryError] = useState(false);
   const [portError, setPortError] = useState<string | null>(null);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -294,6 +299,35 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
     return split ? { host: split.host, port: split.port } : { host: value, port: null };
   };
 
+  /** Current form values that decide where a stored password may be sent. */
+  const currentEndpointFields = (): ProxyEndpointFields => {
+    const hostField = resolveHostField(host.trim());
+    const effectiveTls = protocol === 'https' ? true : tls;
+    const existing = editingProxyId
+      ? proxies.find((p) => p.id === editingProxyId)
+      : undefined;
+    const preservedSni =
+      existing?.sni && existing.sni !== existing.host ? existing.sni : null;
+    return {
+      protocol,
+      host: hostField.host,
+      port:
+        hostField.port !== null && !portTouched
+          ? hostField.port
+          : Number(portInput.trim()),
+      tls: effectiveTls,
+      tlsSkipVerify: effectiveTls ? tlsSkipVerify : false,
+      sni: effectiveTls ? (preservedSni ?? hostField.host) : null,
+      username: username.trim()
+    };
+  };
+
+  const editedProxy = editingProxyId
+    ? proxies.find((p) => p.id === editingProxyId)
+    : undefined;
+  const passwordNeedsReentry =
+    showAddProxy && storedPasswordNeedsReentry(editedProxy, currentEndpointFields());
+
   const commitHostField = (value: string) => {
     if (value.includes('://')) {
       applyParsedLinkToForm(value);
@@ -336,6 +370,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
     setUdpEnabled(true);
     setTls(false);
     setTlsSkipVerify(false);
+    setPasswordReentryError(false);
     setShowAddProxy(true);
   };
 
@@ -360,6 +395,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
     setUdpEnabled(proxy.udpEnabled);
     setTls(proxy.tls);
     setTlsSkipVerify(Boolean(proxy.tlsSkipVerify));
+    setPasswordReentryError(false);
     setShowAddProxy(true);
   };
 
@@ -382,13 +418,21 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
     }
     setPortError(null);
     const cleanUser = username.trim();
-    const shouldSendNewPassword = replacingPassword && password.length > 0;
+    if (passwordNeedsReentry && password.length === 0) {
+      setPasswordReentryError(true);
+      return;
+    }
+    setPasswordReentryError(false);
+    const shouldSendNewPassword =
+      (replacingPassword || passwordNeedsReentry) && password.length > 0;
     const authPayload =
-      cleanUser || shouldSendNewPassword || existingHasPassword
+      cleanUser || shouldSendNewPassword
         ? {
             username: cleanUser,
             ...(shouldSendNewPassword ? { password } : {}),
-            hasPassword: shouldSendNewPassword ? true : existingHasPassword
+            hasPassword: shouldSendNewPassword
+              ? true
+              : existingHasPassword && !passwordNeedsReentry
           }
         : null;
 
@@ -420,14 +464,25 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
     setShowAddProxy(false);
   };
 
+  /** Closes the add/edit proxy modal and wipes the typed password (Cancel, Escape, backdrop). */
+  const closeAddProxyModal = () => {
+    setPassword('');
+    setShowAddProxy(false);
+  };
+
+  /** Closes the URI batch modal and wipes the typed text (Cancel, Escape, backdrop). */
+  const closeImportUriModal = () => {
+    setUriBatchText('');
+    setShowImportUri(false);
+  };
+
   const handleBatchUriSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!uriBatchText.trim()) return;
     onImportUris(
       normalizeProxyImportText(uriBatchText, UI_CONFIG.DEFAULT_LINK_PROXY_PROTOCOL)
     );
-    setUriBatchText('');
-    setShowImportUri(false);
+    closeImportUriModal();
   };
 
   const handleCreateChain = (e: React.FormEvent) => {
@@ -646,7 +701,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
                     )}
                   </div>
                   {experienceMode === 'expert' && (
-                    <span className="rounded bg-tf-surface-alt px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-tf-accent">
+                    <span className="rounded bg-tf-surface-alt px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-tf-primary">
                       {proxy.protocol}
                     </span>
                   )}
@@ -689,7 +744,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
                     </span>
                   )}
                   {proxy.auth?.hasPassword && (
-                    <span className="flex items-center gap-1 rounded bg-tf-accent/20 px-2 py-0.5 font-semibold text-tf-accent">
+                    <span className="flex items-center gap-1 rounded bg-tf-accent/20 px-2 py-0.5 font-semibold text-tf-primary">
                       <KeyRound className="h-2.5 w-2.5" />
                       {t('proxies.card.badge.password_set')}
                     </span>
@@ -701,7 +756,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
                         : `${proxy.lastLatencyMs} ms`}
                     </span>
                   ) : unreachableProxyIds.includes(proxy.id) ? (
-                    <span className="rounded bg-tf-red/20 px-2 py-0.5 font-semibold text-tf-red">
+                    <span className="rounded bg-tf-red/20 px-2 py-0.5 font-semibold text-tf-primary">
                       {experienceMode === 'simple'
                         ? t('proxies.simple.status_unreachable')
                         : t('proxies.card.badge.unreachable')}
@@ -872,7 +927,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
-                    <span className="rounded bg-tf-pink/20 px-2 py-0.5 text-[10px] font-bold text-tf-pink">
+                    <span className="rounded bg-tf-pink/20 px-2 py-0.5 text-[10px] font-bold text-tf-primary">
                       {t('proxies.section.chains.hops', {
                         count: chain.proxyIds.length
                       })}
@@ -919,7 +974,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
       {/* Batch Import URI Modal */}
       {showImportUri && (
         <ModalContainer
-          onClose={() => setShowImportUri(false)}
+          onClose={closeImportUriModal}
           labelledBy={importTitleId}
           backdropClassName="bg-black/70 p-4"
         >
@@ -955,7 +1010,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setShowImportUri(false)}
+                onClick={closeImportUriModal}
                 className="tf-surface-alt px-4 py-1.5 text-xs text-tf-secondary"
               >
                 {t('proxies.modal.import_uri.cancel')}
@@ -974,10 +1029,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
       {/* Add Proxy Modal */}
       {showAddProxy && (
         <ModalContainer
-          onClose={() => {
-            setPassword('');
-            setShowAddProxy(false);
-          }}
+          onClose={closeAddProxyModal}
           labelledBy={proxyTitleId}
           backdropClassName="bg-black/70 p-4"
         >
@@ -1136,7 +1188,11 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
                     id={`${formId}-password`}
                     type={showPassword ? 'text' : 'password'}
                     value={password}
-                    disabled={!replacingPassword}
+                    disabled={!replacingPassword && !passwordNeedsReentry}
+                    aria-invalid={passwordReentryError && passwordNeedsReentry}
+                    aria-describedby={
+                      passwordNeedsReentry ? `${formId}-password-hint` : undefined
+                    }
                     placeholder={
                       existingHasPassword && !replacingPassword
                         ? t('proxies.modal.add_proxy.password_unchanged_placeholder')
@@ -1168,7 +1224,16 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
                     )}
                   </button>
                 </div>
-                {existingHasPassword && (
+                {passwordNeedsReentry && (
+                  <p
+                    id={`${formId}-password-hint`}
+                    role={passwordReentryError ? 'alert' : undefined}
+                    className="mt-1 text-[11px] font-semibold text-tf-orange"
+                  >
+                    {t('proxies.modal.add_proxy.password_reenter_hint')}
+                  </p>
+                )}
+                {existingHasPassword && !passwordNeedsReentry && (
                   <button
                     type="button"
                     onClick={() => {
@@ -1237,7 +1302,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
             <div className="flex justify-end gap-2 pt-3">
               <button
                 type="button"
-                onClick={() => setShowAddProxy(false)}
+                onClick={closeAddProxyModal}
                 className="tf-surface-alt px-4 py-1.5 text-xs text-tf-secondary"
               >
                 {t('proxies.modal.add_proxy.cancel')}
@@ -1324,7 +1389,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
                   return (
                     <span
                       key={`${id}-${i}`}
-                      className="inline-flex items-center gap-1 rounded bg-tf-accent/20 px-2 py-0.5 font-mono text-tf-accent"
+                      className="inline-flex items-center gap-1 rounded bg-tf-accent/20 px-2 py-0.5 font-mono text-tf-primary"
                     >
                       <span>
                         {i + 1}. {p?.name || id}

@@ -53,7 +53,10 @@ const IPV6_EXT_HEADER_HOP_BY_HOP: u8 = 0;
 const IPV6_EXT_HEADER_ROUTING: u8 = 43;
 /// IPv6 Destination Options extension header (next-header value 60).
 const IPV6_EXT_HEADER_DESTINATION_OPTIONS: u8 = 60;
-const IPV6_EXT_HEADER_FRAGMENT: u8 = 44;
+/// IPv6 Fragment extension header (next-header value 44, RFC 8200).
+pub(crate) const IPV6_EXT_HEADER_FRAGMENT: u8 = 44;
+/// Number of extension headers the transport-metadata parser walks before giving up.
+const IPV6_TRANSPORT_META_MAX_EXT_HEADERS: usize = 6;
 const IPV6_FRAGMENT_HEADER_LEN: usize = 8;
 const IPV6_FRAG_OFFSET_MASK: u16 = 0xFFF8;
 const IPV6_FRAG_MORE_FLAG: u16 = 0x0001;
@@ -504,7 +507,6 @@ fn memoize_fallback<F: Fn(u16) -> Option<u32>>(fallback_fn: F) -> impl Fn(u16) -
 pub struct PendingUdpEntry<T, M = Ipv4UdpPacketMeta> {
     pub payload: T,
     pub meta: M,
-    pub is_fragmented: bool,
     pub enqueued_at: Instant,
 }
 
@@ -515,7 +517,6 @@ pub enum PendingUdpOutcome<T, M = Ipv4UdpPacketMeta> {
     Resolved {
         payload: T,
         meta: M,
-        is_fragmented: bool,
         pid: u32,
         source: PidResolutionSource,
     },
@@ -564,7 +565,6 @@ impl<T, M> PendingUdpQueue<T, M> {
         nat: &TransparentNatTable,
         payload: T,
         meta: M,
-        is_fragmented: bool,
         kill_switch_enabled: bool,
     ) -> Option<PendingUdpOutcome<T, M>> {
         let mut queue = self.inner.lock();
@@ -595,7 +595,6 @@ impl<T, M> PendingUdpQueue<T, M> {
         queue.push_back(PendingUdpEntry {
             payload,
             meta,
-            is_fragmented,
             enqueued_at: Instant::now(),
         });
         evicted
@@ -638,7 +637,6 @@ impl<T, M: PacketSourcePort> PendingUdpQueue<T, M> {
                 outcomes.push(PendingUdpOutcome::Resolved {
                     payload: entry.payload,
                     meta: entry.meta,
-                    is_fragmented: entry.is_fragmented,
                     pid,
                     source,
                 });
@@ -1220,8 +1218,9 @@ pub fn parse_ipv6_transport_meta(packet: &[u8]) -> Option<Ipv6TransportPacketMet
     let mut next_header = packet[6];
     let mut offset = IPV6_HEADER_LEN;
 
-    // Walk up to 6 standard IPv6 extension headers (Hop-by-Hop=0, Routing=43, Fragment=44, DestOpts=60)
-    for _ in 0..6 {
+    // Walk up to IPV6_TRANSPORT_META_MAX_EXT_HEADERS standard IPv6 extension headers
+    // (Hop-by-Hop=0, Routing=43, Fragment=44, DestOpts=60)
+    for _ in 0..IPV6_TRANSPORT_META_MAX_EXT_HEADERS {
         match next_header {
             IPPROTO_TCP => {
                 if total_len < offset + TCP_MIN_HEADER_LEN {
@@ -1285,14 +1284,14 @@ pub fn parse_ipv6_transport_meta(packet: &[u8]) -> Option<Ipv6TransportPacketMet
                     return None;
                 }
             }
-            44 => {
-                let hdr = packet.get(offset..offset + 8)?;
-                let frag_offset = u16::from_be_bytes([hdr[2], hdr[3]]) & 0xFFF8;
+            IPV6_EXT_HEADER_FRAGMENT => {
+                let hdr = packet.get(offset..offset + IPV6_FRAGMENT_HEADER_LEN)?;
+                let frag_offset = u16::from_be_bytes([hdr[2], hdr[3]]) & IPV6_FRAG_OFFSET_MASK;
                 if frag_offset != 0 {
                     return None;
                 }
                 next_header = hdr[0];
-                offset = offset.checked_add(8)?;
+                offset = offset.checked_add(IPV6_FRAGMENT_HEADER_LEN)?;
                 if offset > total_len {
                     return None;
                 }
@@ -2601,17 +2600,13 @@ mod tests {
         let pkt3 = build_forged_ipv4_udp_reply(client_ip, 52003, dst_ip, 123, b"ntp3").unwrap();
         let meta3 = parse_ipv4_udp_meta(&pkt3).unwrap();
 
-        assert!(queue
-            .enqueue(&nat, pkt1.clone(), meta1, false, true)
-            .is_none());
-        assert!(queue
-            .enqueue(&nat, pkt2.clone(), meta2, false, true)
-            .is_none());
+        assert!(queue.enqueue(&nat, pkt1.clone(), meta1, true).is_none());
+        assert!(queue.enqueue(&nat, pkt2.clone(), meta2, true).is_none());
         assert_eq!(queue.len(), 2);
 
         // Enqueuing a 3rd packet into a capacity-2 queue evicts the oldest packet (52001)
         let evicted = queue
-            .enqueue(&nat, pkt3.clone(), meta3, false, true)
+            .enqueue(&nat, pkt3.clone(), meta3, true)
             .expect("oldest packet evicted when capacity exceeded");
         match evicted {
             PendingUdpOutcome::TimedOutDropped {
@@ -2633,7 +2628,6 @@ mod tests {
             PendingUdpOutcome::Resolved {
                 payload: pkt2,
                 meta: meta2,
-                is_fragmented: false,
                 pid: 7744,
                 source: PidResolutionSource::SocketLayer,
             }
@@ -2650,7 +2644,7 @@ mod tests {
         assert_eq!(nat.dropped_unattributed_udp_count(), 2);
 
         // With killSwitchEnabled=false, expired packet is returned for reinjection
-        queue.enqueue(&nat, pkt3.clone(), meta3, false, false);
+        queue.enqueue(&nat, pkt3.clone(), meta3, false);
         let expired_reinject = queue.poll_ready(&nat, Duration::ZERO, false, |_| None);
         assert_eq!(expired_reinject.len(), 1);
         match &expired_reinject[0] {

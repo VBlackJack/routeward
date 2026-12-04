@@ -132,7 +132,8 @@
       "proxy": {
         "added": "Proxy ajouté",
         "deleted": "Proxy supprimé",
-        "imported_uris": "Proxies importés depuis votre liste",
+        "imported_uris_one": "{{count}} proxy importé depuis votre liste",
+        "imported_uris_other": "{{count}} proxies importés depuis votre liste",
         "copied_uri": "Lien du proxy copié",
         "tested": "Test du proxy terminé : il répond",
         "unreachable": "Le proxy n'a pas répondu. Vérifiez son adresse, son port et son type.",
@@ -143,7 +144,7 @@
       "connection": {
         "terminated": "Connexion fermée",
         "os_scanned": "Connexions actives actualisées",
-        "exported": "Activité exportée"
+        "exported": "Activité exportée ({{format}})"
       },
       "system": {
         "proxy_enabled": "Réglage proxy de Windows activé",
@@ -156,7 +157,7 @@
         "autostart_enabled": "RouteWard démarrera à l'ouverture de votre session Windows",
         "autostart_disabled": "RouteWard ne démarrera plus avec Windows",
         "autostart_error": "RouteWard n'a pas pu modifier le démarrage avec Windows",
-        "process_launched": "Programme démarré via le proxy",
+        "process_launched": "Programme démarré via le proxy : {{exe}}",
         "process_launch_error": "RouteWard n'a pas pu démarrer ce programme"
       },
       "wizard": {
@@ -168,18 +169,25 @@
         "os_flushed": "Cache DNS de Windows vidé"
       },
       "profile": {
-        "imported": "Profil importé",
+        "imported_with_backup": "Profil importé. Vos réglages précédents ont été sauvegardés sous \"{{name}}\".",
+        "import_backup_name": "Avant import {{stamp}}",
+        "import_backup_failed": "Import annulé : vos réglages actuels n'ont pas pu être sauvegardés d'abord, rien n'a été modifié",
+        "auto_switch_failed": "Le profil n'a pas pu être changé automatiquement pour ce réseau",
         "import_error": "Ce fichier n'est pas un profil RouteWard valide",
         "exported": "Profil exporté",
-        "saved_named": "Profil enregistré",
-        "switched": "Profil changé",
-        "auto_switched": "Profil changé automatiquement pour ce réseau",
+        "saved_named": "Profil enregistré : {{name}}",
+        "switched": "Profil changé : {{name}}",
+        "auto_switched": "Profil changé automatiquement pour ce réseau : {{name}}",
         "deleted": "Profil supprimé",
-        "reset_done": "Réglages par défaut rétablis (votre ancien profil a été sauvegardé)",
+        "reset_done": "Réglages par défaut rétablis. Vos anciens réglages sont conservés dans le profil \"{{name}}\"",
+        "reset_backup_name": "Sauvegarde {{stamp}}",
+        "reset_backup_failed": "Réinitialisation annulée : vos réglages actuels n'ont pas pu être sauvegardés d'abord, rien n'a été modifié",
+        "reset_offline": "Réinitialisation impossible : le service n'est pas connecté, vos réglages actuels ne peuvent donc pas être sauvegardés d'abord",
         "error": "L'action sur le profil a échoué"
       },
       "foxyproxy": {
-        "imported": "Règles et proxies FoxyProxy importés",
+        "imported_one": "Import FoxyProxy terminé : {{count}} règle",
+        "imported_other": "Import FoxyProxy terminé : {{count}} règles",
         "import_error": "Ce fichier FoxyProxy n'est pas valide"
       },
       "usecase": {
@@ -581,7 +589,8 @@
       "status_unreachable": "Ne répond pas",
       "import_title": "Ajouter des liens de proxy",
       "import_subtitle": "Collez un lien de proxy par ligne, par exemple socks5://utilisateur:motdepasse@proxy.example.com:1080 ou 192.168.1.10:8080",
-      "failover_disabled_rules_toast": "Secours automatique désactivé. Aucun proxy n'est disponible pour {{count}} règle(s) : elles ont été désactivées."
+      "failover_disabled_rules_toast_one": "Secours automatique désactivé. Aucun proxy n'est disponible pour {{count}} règle : elle a été désactivée.",
+      "failover_disabled_rules_toast_other": "Secours automatique désactivé. Aucun proxy n'est disponible pour {{count}} règles : elles ont été désactivées."
     },
     "section": {
       "servers": {
@@ -644,6 +653,7 @@
         "password_unchanged_placeholder": "Inchangé (conservé par le démon)",
         "replace_password_action": "Remplacer le mot de passe",
         "cancel_replace_password": "Conserver le mot de passe actuel",
+        "password_reenter_hint": "Le serveur, le port, le protocole, les réglages TLS ou l'identifiant ont changé : le mot de passe enregistré n'est plus conservé. Saisissez-le à nouveau pour enregistrer.",
         "udp_label": "Activer UDP Associate",
         "tls_label": "Activer le transport TLS",
         "tls_skip_verify_label": "Ignorer la vérification du certificat TLS (Non sécurisé - labo uniquement)",
@@ -1056,6 +1066,7 @@
       "handshake_failed": "Le proxy a répondu de façon inattendue. Vérifiez que son type, son adresse et son port sont corrects.",
       "connection_timeout": "Le proxy n'a pas répondu à temps. Vérifiez son adresse et son port, ainsi que votre connexion Internet.",
       "auth_rejected": "Le proxy a refusé votre identifiant ou votre mot de passe. Vérifiez-les puis réessayez.",
+      "credentials_required": "Le proxy demande une authentification Windows, mais RouteWard s'exécute comme service système et n'utilisera pas le compte de la machine. Saisissez un identifiant et un mot de passe pour ce proxy.",
       "udp_not_supported": "Ce proxy ne peut pas transporter les appels, les jeux et les autres échanges en temps réel. Choisissez un autre proxy pour ces applications.",
       "invalid_uri": "Ce lien n'est pas un lien de proxy valide. Il doit ressembler à socks5://adresse:port, http://adresse:port ou https://adresse:port."
     },
@@ -1110,6 +1121,7 @@
       "preview_label": "Aperçu des jetons sémantiques",
       "import_palette": "Charger une palette JSON ThemeForge v1",
       "import_error": "Fichier JSON de palette ThemeForge v1 invalide",
+      "import_builtin_name": "Cette palette porte le nom d'une palette intégrée. Renommez-la dans le fichier puis réessayez.",
       "close": "Fermer"
     },
     "families": {
@@ -1304,7 +1316,8 @@
       "reset_title": "Rétablir les réglages par défaut",
       "reset_desc": "Remet une configuration saine si une règle bloque un site. Votre profil actuel est sauvegardé automatiquement avant.",
       "reset_button": "Réinitialiser",
-      "reset_confirm": "Confirmer la réinitialisation"
+      "reset_confirm": "Confirmer la réinitialisation",
+      "reset_offline_hint": "Indisponible tant que le service n'est pas connecté : vos réglages actuels ne pourraient pas être sauvegardés d'abord."
     },
     "profiles": {
       "title": "Profils nommés (bascule rapide)",
@@ -1665,6 +1678,8 @@
       "proxyUnreachable": {
         "title": "Le proxy {{proxy}} est injoignable",
         "body": "Les applications qui devraient l'utiliser sont arrêtées par le coupe-circuit ({{count}} connexions bloquées).",
+        "body_one": "Les applications qui devraient l'utiliser sont arrêtées par le coupe-circuit ({{count}} connexion bloquée).",
+        "body_other": "Les applications qui devraient l'utiliser sont arrêtées par le coupe-circuit ({{count}} connexions bloquées).",
         "fix": "Testez le proxy. S'il échoue, vérifiez son adresse et qu'il fonctionne, ou passez sur un proxy de secours."
       },
       "proxyAuthRejected": {
@@ -1700,16 +1715,22 @@
       "quicOrDohBlockedInfo": {
         "title": "Le protocole web rapide et la recherche de noms privée sont bloqués volontairement",
         "body": "{{count}} tentatives ont été arrêtées. Les navigateurs reviennent à la connexion sécurisée normale, les sites se chargent donc quand même.",
+        "body_one": "{{count}} tentative a été arrêtée. Les navigateurs reviennent à la connexion sécurisée normale, les sites se chargent donc quand même.",
+        "body_other": "{{count}} tentatives ont été arrêtées. Les navigateurs reviennent à la connexion sécurisée normale, les sites se chargent donc quand même.",
         "fix": "Rien à faire, sauf si une application en a vraiment besoin. Dans ce cas, désactivez l'option dans les Réglages."
       },
       "unattributedDropsHigh": {
         "title": "Beaucoup de connexions ont été arrêtées sans savoir quelle application",
         "body": "{{count}} tentatives ont été arrêtées par le coupe-circuit avant que RouteWard puisse identifier l'application : la liste Bloqué ne peut donc pas les montrer.",
+        "body_one": "{{count}} tentative a été arrêtée par le coupe-circuit avant que RouteWard puisse identifier l'application : la liste Bloqué ne peut donc pas la montrer.",
+        "body_other": "{{count}} tentatives ont été arrêtées par le coupe-circuit avant que RouteWard puisse identifier l'application : la liste Bloqué ne peut donc pas les montrer.",
         "fix": "Vérifiez que le proxy fonctionne. Ces arrêts cessent en général dès qu'il fonctionne."
       },
       "fakeIpGuardHits": {
         "title": "Une application a gardé une adresse de substitution expirée",
         "body": "RouteWard a arrêté {{count}} connexions vers des adresses qu'il avait distribuées auparavant.",
+        "body_one": "RouteWard a arrêté {{count}} connexion vers une adresse qu'il avait distribuée auparavant.",
+        "body_other": "RouteWard a arrêté {{count}} connexions vers des adresses qu'il avait distribuées auparavant.",
         "fix": "Utilisez Débloquer sur l'élément bloqué pour vider le cache DNS de Windows, puis redémarrez l'application."
       },
       "protectionPausedOrStopped": {

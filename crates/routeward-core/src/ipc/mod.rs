@@ -39,6 +39,15 @@ use uuid::Uuid;
 
 const COMPONENT_DAEMON_IPC: &str = "DaemonIpc";
 const DEFAULT_OS_SCAN_LIMIT: usize = 48;
+/// Priority given to imported FoxyProxy rules when the profile has no rule yet.
+const FOXYPROXY_IMPORT_DEFAULT_PRIORITY: i32 = 20;
+/// Lowest priority value an imported FoxyProxy rule may start at.
+const FOXYPROXY_IMPORT_MIN_PRIORITY: i32 = 10;
+/// Pause after a failed IPC `accept()` before retrying, to avoid a busy loop and log flood
+/// (same policy as the PAC listener).
+const IPC_ACCEPT_ERROR_BACKOFF_MS: u64 = 25;
+/// Rate-limit category for repeated IPC accept errors.
+const IPC_ACCEPT_ERROR_WARN_KEY: &str = "ipc_accept_error";
 
 pub async fn wait_for_shutdown_signal(rx: &mut watch::Receiver<bool>) {
     while !*rx.borrow_and_update() {
@@ -130,11 +139,19 @@ impl DaemonIpcService {
                             });
                         }
                         Err(err) => {
-                            self.controller.telemetry.push_log(
-                                LogLevel::Error,
+                            self.controller.push_rate_limited_warn(
+                                IPC_ACCEPT_ERROR_WARN_KEY,
                                 COMPONENT_DAEMON_IPC,
                                 format!("IPC accept error: {err}"),
                             );
+                            tokio::select! {
+                                _ = wait_for_shutdown_signal(&mut shutdown) => {
+                                    client_tasks.abort_all();
+                                    while client_tasks.join_next().await.is_some() {}
+                                    return Ok(());
+                                }
+                                _ = tokio::time::sleep(Duration::from_millis(IPC_ACCEPT_ERROR_BACKOFF_MS)) => {}
+                            }
                         }
                     }
                 }
@@ -161,8 +178,10 @@ async fn run_rule_expiry_persistence<F>(
     mut shutdown: watch::Receiver<bool>,
     persist: F,
 ) where
-    F: Fn(&RouteWardController),
+    F: Fn(&RouteWardController) + Send + Sync + 'static,
 {
+    // The persistence closure writes and fsyncs profile files: it runs on a blocking thread.
+    let persist = std::sync::Arc::new(persist);
     let mut notices = controller.subscribe_rule_expiry();
     let mut timer = tokio::time::interval(interval);
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -174,7 +193,9 @@ async fn run_rule_expiry_persistence<F>(
             }
             notice = notices.recv() => match notice {
                 Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    persist(&controller);
+                    let ctrl = controller.clone();
+                    let persist = std::sync::Arc::clone(&persist);
+                    let _ = run_blocking(move || persist(&ctrl)).await;
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
             }
@@ -457,20 +478,31 @@ async fn dispatch_command(controller: &RouteWardController, req: IpcRequest) -> 
         IpcCommand::GetDiagnostics => IpcResponse::success(id, &controller.diagnostics()),
         IpcCommand::GetTelemetry => IpcResponse::success(id, &controller.telemetry.snapshot()),
         IpcCommand::ToggleEngine { start } => {
-            if start {
-                if let Err(err) = controller.start_protection() {
-                    return keyed_error_response(id, &err);
+            // Backend start/stop (netsh, nft, WinDivert) and the state fsync block: run them on
+            // a blocking thread, in one closure so the choice is recorded right after.
+            let ctrl = controller.clone();
+            let outcome = run_blocking(move || {
+                if start {
+                    ctrl.start_protection()?;
+                } else {
+                    ctrl.stop_engine();
                 }
-            } else {
-                controller.stop_engine();
+                ctrl.record_protection_choice(start);
+                Ok::<(), RouteWardError>(())
+            })
+            .await;
+            match outcome {
+                Ok(Ok(())) => IpcResponse::success(id, &controller.diagnostics()),
+                Ok(Err(err)) => keyed_error_response(id, &err),
+                Err(detail) => IpcResponse::error(Some(id), detail),
             }
-            controller.record_protection_choice(start);
-            IpcResponse::success(id, &controller.diagnostics())
         }
         IpcCommand::PauseEngine { duration_secs } => {
-            match controller.pause_protection(duration_secs) {
-                Ok(_) => IpcResponse::success(id, &controller.diagnostics()),
-                Err(err) => keyed_error_response(id, &err),
+            let ctrl = controller.clone();
+            match run_blocking(move || ctrl.pause_protection(duration_secs)).await {
+                Ok(Ok(_)) => IpcResponse::success(id, &controller.diagnostics()),
+                Ok(Err(err)) => keyed_error_response(id, &err),
+                Err(detail) => IpcResponse::error(Some(id), detail),
             }
         }
         IpcCommand::SetInterceptionMode { mode } => {
@@ -613,8 +645,8 @@ async fn dispatch_command(controller: &RouteWardController, req: IpcRequest) -> 
                 .iter()
                 .map(|r| r.priority)
                 .min()
-                .unwrap_or(20)
-                .max(10);
+                .unwrap_or(FOXYPROXY_IMPORT_DEFAULT_PRIORITY)
+                .max(FOXYPROXY_IMPORT_MIN_PRIORITY);
             match FoxyProxyImporter::parse(&json, process_patterns, next_priority) {
                 Ok(mut imported) => {
                     for proxy in &imported.proxies {
@@ -1236,7 +1268,15 @@ mod tests {
             ProxyCredentials::new("bob", "s3cret"),
         ));
         assert!(stored_has_password(&controller, "p-real"));
-        controller.upsert_proxy(proxy_with_auth("p-real", forged()));
+        // The username must be unchanged: a stored password only follows the same identity.
+        controller.upsert_proxy(proxy_with_auth(
+            "p-real",
+            ProxyCredentials {
+                username: "bob".to_string(),
+                password: None,
+                has_password: true,
+            },
+        ));
         assert!(stored_has_password(&controller, "p-real"));
         assert_eq!(
             controller

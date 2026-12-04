@@ -357,13 +357,22 @@ impl IpcServer {
         }
         #[cfg(windows)]
         {
-            self.current_pipe
-                .connect()
-                .await
-                .map_err(|err| RouteWardError::DaemonError {
+            if let Err(err) = self.current_pipe.connect().await {
+                // A failed connect leaves this instance unusable: swap in a fresh one so the
+                // next accept does not fail forever on the same broken pipe.
+                if let Ok(fresh) = create_windows_named_pipe_instance(
+                    &self.pipe_name,
+                    &self.sddl_string,
+                    false,
+                    false,
+                ) {
+                    self.current_pipe = fresh;
+                }
+                return Err(RouteWardError::DaemonError {
                     key: ERR_KEY_DAEMON_IPC_ERROR,
                     detail: err.to_string(),
-                })?;
+                });
+            }
 
             let next_pipe = create_windows_named_pipe_instance(
                 &self.pipe_name,
@@ -710,9 +719,7 @@ pub fn validate_and_canonicalize_allowed_sid(raw: &str) -> RouteWardResult<Strin
 fn canonicalize_windows_sid(sid_str: &str) -> RouteWardResult<String> {
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::LocalFree;
-    use windows_sys::Win32::Security::Authorization::{
-        ConvertSidToStringSidW, ConvertStringSidToSidW,
-    };
+    use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
     use windows_sys::Win32::Security::{IsValidSid, PSID};
 
     let mut wide: Vec<u16> = sid_str.encode_utf16().collect();
@@ -729,23 +736,11 @@ fn canonicalize_windows_sid(sid_str: &str) -> RouteWardResult<String> {
             });
         }
         let valid = IsValidSid(psid) != 0;
-        let mut out_ptr: *mut u16 = null_mut();
-        let conv_ok =
-            valid && ConvertSidToStringSidW(psid, &mut out_ptr) != 0 && !out_ptr.is_null();
-        let canonical = if conv_ok {
-            let mut len = 0usize;
-            while *out_ptr.add(len) != 0 {
-                len += 1;
-            }
-            Some(String::from_utf16_lossy(std::slice::from_raw_parts(
-                out_ptr, len,
-            )))
+        let canonical = if valid {
+            crate::config::security::sid_to_string(psid)
         } else {
             None
         };
-        if !out_ptr.is_null() {
-            let _ = LocalFree(out_ptr as *mut _);
-        }
         let _ = LocalFree(psid as *mut _);
         canonical.ok_or_else(|| RouteWardError::DaemonError {
             key: ERR_KEY_DAEMON_IPC_ERROR,
@@ -812,8 +807,7 @@ fn build_windows_pipe_sddl_with_launch_mask(
 #[cfg(windows)]
 fn query_current_user_sid_string() -> RouteWardResult<String> {
     use std::ptr::null_mut;
-    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE};
-    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -839,7 +833,8 @@ fn query_current_user_sid_string() -> RouteWardResult<String> {
             });
         }
 
-        let mut buffer = vec![0u8; needed as usize];
+        // `TOKEN_USER` holds pointers: back the buffer with `u64` so it is 8-byte aligned.
+        let mut buffer = vec![0u64; (needed as usize).div_ceil(std::mem::size_of::<u64>())];
         if GetTokenInformation(
             token,
             TokenUser,
@@ -858,26 +853,16 @@ fn query_current_user_sid_string() -> RouteWardResult<String> {
         let _ = CloseHandle(token);
 
         let token_user = &*(buffer.as_ptr() as *const TOKEN_USER);
-        let mut sid_wide_ptr: *mut u16 = null_mut();
-        if ConvertSidToStringSidW(token_user.User.Sid, &mut sid_wide_ptr) == 0
-            || sid_wide_ptr.is_null()
-        {
-            return Err(RouteWardError::DaemonError {
-                key: ERR_KEY_DAEMON_IPC_ERROR,
-                detail: format!(
-                    "ConvertSidToStringSidW failed: {}",
-                    std::io::Error::last_os_error()
-                ),
-            });
-        }
-
-        let mut len = 0usize;
-        while *sid_wide_ptr.add(len) != 0 {
-            len += 1;
-        }
-        let slice = std::slice::from_raw_parts(sid_wide_ptr, len);
-        let sid_string = String::from_utf16_lossy(slice);
-        let _ = LocalFree(sid_wide_ptr as *mut _);
+        let sid_string =
+            crate::config::security::sid_to_string(token_user.User.Sid).ok_or_else(|| {
+                RouteWardError::DaemonError {
+                    key: ERR_KEY_DAEMON_IPC_ERROR,
+                    detail: format!(
+                        "ConvertSidToStringSidW failed: {}",
+                        std::io::Error::last_os_error()
+                    ),
+                }
+            })?;
 
         Ok(sid_string)
     }
