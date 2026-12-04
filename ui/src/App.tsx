@@ -38,11 +38,7 @@ import {
   Terminal,
   Wand2
 } from 'lucide-react';
-import {
-  buildDefaultPacUrl,
-  DEFAULT_PROFILE_DATA,
-  UI_CONFIG
-} from './config/constants';
+import { UI_CONFIG } from './config/constants';
 import { routewardClient } from './services/ipc';
 import { useThemeForge } from './theme/ThemeForgeContext';
 import {
@@ -50,7 +46,6 @@ import {
   Finding,
   FixAction,
   InterceptionMode,
-  ProfileSummary,
   ProxyChain,
   QueryLogsRequest,
   RoutingRule
@@ -125,13 +120,15 @@ const DiagnosticExportModal = lazy(() =>
 );
 import { LogsJump } from './services/logQuery';
 import { canStartDaemonFromUi } from './services/platform';
-import { safeStorageSet } from './services/storage';
 import { useBlockedSummary } from './services/useBlockedSummary';
 import { useEngineControl } from './services/useEngineControl';
 import { useExperienceMode } from './services/useExperienceMode';
 import { useGlobalShortcuts } from './services/useGlobalShortcuts';
 import { useLocaleSync } from './services/useLocaleSync';
+import { useNetworkAutoSwitch } from './services/useNetworkAutoSwitch';
+import { useProfiles } from './services/useProfiles';
 import { useSetupWizard } from './services/useSetupWizard';
+import { useSystemIntegration } from './services/useSystemIntegration';
 import { useToasts } from './services/useToasts';
 import {
   useRouteWardBlockedCount,
@@ -163,29 +160,6 @@ export const App: React.FC = () => {
     null
   );
   const [proxyOutageDetected, setProxyOutageDetected] = useState(false);
-  const [systemProxyEnabled, setSystemProxyEnabled] = useState(false);
-  const [pacEnabled, setPacEnabled] = useState(false);
-  const [pacUrl, setPacUrl] = useState(buildDefaultPacUrl());
-  const [autostartEnabled, setAutostartEnabled] = useState(false);
-  const [namedProfiles, setNamedProfiles] = useState<ProfileSummary[]>([]);
-  const [currentNetworkName, setCurrentNetworkName] = useState<string | null>(
-    null
-  );
-  const [networkProfileRules, setNetworkProfileRules] = useState<
-    Record<string, string>
-  >(() => {
-    try {
-      const raw = window.localStorage.getItem(
-        UI_CONFIG.STORAGE_KEYS.NETWORK_PROFILE_RULES
-      );
-      return raw ? (JSON.parse(raw) as Record<string, string>) : {};
-    } catch {
-      return {};
-    }
-  });
-  const lastAutoSwitchedNetworkRef = useRef<string | null>(null);
-  /** Last network whose automatic profile switch failed, so the error toast shows once per network. */
-  const failedAutoSwitchNetworkRef = useRef<string | null>(null);
   const [verifyRequestId, setVerifyRequestId] = useState(0);
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(
     null
@@ -246,304 +220,41 @@ export const App: React.FC = () => {
     pushErrorToast
   });
 
-  useEffect(() => {
-    let cancelled = false;
-    void routewardClient.getPacStatus().then((res) => {
-      if (cancelled) return;
-      setPacEnabled(res.enabled);
-      setPacUrl(res.pacUrl);
-    });
-    void routewardClient.getAutostartStatus().then((res) => {
-      if (cancelled) return;
-      setAutostartEnabled(res.enabled);
-    });
-    void routewardClient.getSystemProxyStatus().then((res) => {
-      if (cancelled) return;
-      setSystemProxyEnabled(res.enabled);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!diagnostics.daemonConnected) {
-      return;
-    }
-    let cancelled = false;
-    void routewardClient.listNamedProfiles().then((list) => {
-      if (cancelled) return;
-      setNamedProfiles(list);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [diagnostics.daemonConnected, profile.profileId, profile.name]);
-
-  const handleSetNetworkProfileRule = (
-    networkName: string,
-    profileId: string | null
-  ) => {
-    setNetworkProfileRules((prev) => {
-      const next = { ...prev };
-      if (profileId === null) {
-        delete next[networkName];
-      } else {
-        next[networkName] = profileId;
-      }
-      safeStorageSet(
-        UI_CONFIG.STORAGE_KEYS.NETWORK_PROFILE_RULES,
-        JSON.stringify(next)
-      );
-      return next;
-    });
-  };
-
-  useEffect(() => {
-    let cancelled = false;
-    const pollNetwork = () => {
-      void routewardClient.getCurrentNetworkInfo().then((info) => {
-        if (cancelled) return;
-        setCurrentNetworkName(info.networkName);
-        if (
-          info.networkName &&
-          diagnostics.daemonConnected &&
-          lastAutoSwitchedNetworkRef.current !== info.networkName
-        ) {
-          const targetProfileId = networkProfileRules[info.networkName];
-          if (targetProfileId && targetProfileId !== profile.profileId) {
-            const networkName = info.networkName;
-            lastAutoSwitchedNetworkRef.current = networkName;
-            void routewardClient
-              .switchNamedProfile(targetProfileId)
-              .then((switched) => {
-                failedAutoSwitchNetworkRef.current = null;
-                if (cancelled) return;
-                pushToast(
-                  t('app.toast.profile.auto_switched', { name: switched.name }),
-                  'info'
-                );
-              })
-              .catch((err: unknown) => {
-                // Allow a retry on the next poll; the error is reported once per network.
-                if (lastAutoSwitchedNetworkRef.current === networkName) {
-                  lastAutoSwitchedNetworkRef.current = null;
-                }
-                if (failedAutoSwitchNetworkRef.current !== networkName) {
-                  failedAutoSwitchNetworkRef.current = networkName;
-                  pushErrorToast(err, 'app.toast.profile.auto_switch_failed');
-                }
-              });
-          }
-        }
-      });
-    };
-    pollNetwork();
-    const timer = window.setInterval(
-      pollNetwork,
-      UI_CONFIG.NETWORK_POLL_INTERVAL_MS
-    );
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [
-    diagnostics.daemonConnected,
-    networkProfileRules,
-    profile.profileId,
+  const {
+    systemProxyEnabled,
+    pacEnabled,
+    pacUrl,
+    autostartEnabled,
+    handleToggleSystemProxy,
+    handleTogglePac,
+    handleToggleAutostart
+  } = useSystemIntegration({ t, pushToast, pushErrorToast });
+  const {
+    namedProfiles,
+    handleSaveNamedProfile,
+    handleSwitchNamedProfile,
+    handleDeleteNamedProfile,
+    handleResetToDefaults,
+    handleExportProfile,
+    handleImportProfileFile,
+    handleDroppedFile
+  } = useProfiles({
+    t,
+    daemonConnected: diagnostics.daemonConnected,
+    profileId: profile.profileId,
+    profileName: profile.name,
     pushToast,
     pushErrorToast,
-    t
-  ]);
-
-  const handleToggleSystemProxy = async () => {
-    const next = !systemProxyEnabled;
-    try {
-      const applied = await routewardClient.setSystemProxy(next);
-      setSystemProxyEnabled(applied);
-      pushToast(
-        applied
-          ? t('app.toast.system.proxy_enabled')
-          : t('app.toast.system.proxy_disabled'),
-        applied ? 'success' : 'info'
-      );
-    } catch (err) {
-      pushErrorToast(err, 'app.toast.system.proxy_error');
-    }
-  };
-
-  const handleTogglePac = async () => {
-    const next = !pacEnabled;
-    try {
-      const res = await routewardClient.setSystemPac(next);
-      setPacEnabled(res.enabled);
-      setPacUrl(res.pacUrl);
-      pushToast(
-        res.enabled
-          ? t('app.toast.system.pac_enabled')
-          : t('app.toast.system.pac_disabled'),
-        res.enabled ? 'success' : 'info'
-      );
-    } catch (err) {
-      pushErrorToast(err, 'app.toast.system.pac_error');
-    }
-  };
-
-  const handleToggleAutostart = async () => {
-    const next = !autostartEnabled;
-    try {
-      const res = await routewardClient.setAutostart(next);
-      setAutostartEnabled(res.enabled);
-      pushToast(
-        res.enabled
-          ? t('app.toast.system.autostart_enabled')
-          : t('app.toast.system.autostart_disabled'),
-        res.enabled ? 'success' : 'info'
-      );
-    } catch (err) {
-      pushErrorToast(err, 'app.toast.system.autostart_error');
-    }
-  };
-
-  const handleSaveNamedProfile = async (name: string) => {
-    try {
-      const list = await routewardClient.saveNamedProfile(undefined, name);
-      setNamedProfiles(list);
-      pushToast(t('app.toast.profile.saved_named', { name }), 'success');
-    } catch (err) {
-      pushErrorToast(err, 'app.toast.profile.error');
-    }
-  };
-
-  const handleSwitchNamedProfile = async (profileId: string) => {
-    try {
-      const switched = await routewardClient.switchNamedProfile(profileId);
-      const list = await routewardClient.listNamedProfiles();
-      setNamedProfiles(list);
-      pushToast(t('app.toast.profile.switched', { name: switched.name }), 'info');
-    } catch (err) {
-      pushErrorToast(err, 'app.toast.profile.error');
-    }
-  };
-
-  const handleDeleteNamedProfile = async (profileId: string) => {
-    try {
-      const list = await routewardClient.deleteNamedProfile(profileId);
-      setNamedProfiles(list);
-      pushToast(t('app.toast.profile.deleted'), 'warning');
-    } catch (err) {
-      pushErrorToast(err, 'app.toast.profile.error');
-    }
-  };
-
-  /**
-   * Saves the current profile under a unique, localized backup name before it
-   * is overwritten. Returns the backup (id when the daemon reports it) or null
-   * after showing an error toast, in which case the caller must not overwrite.
-   */
-  const backupCurrentProfile = async (
-    nameKey: string,
-    failedKey: string
-  ): Promise<{ name: string; profileId: string | null } | null> => {
-    const now = new Date();
-    const pad = (value: number) =>
-      String(value).padStart(UI_CONFIG.RESET_BACKUP.STAMP_FIELD_PAD_WIDTH, '0');
-    const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
-    const baseName = t(nameKey, { stamp });
-    let takenNames = new Set<string>();
-    try {
-      const existingProfiles = await routewardClient.listNamedProfiles();
-      takenNames = new Set(existingProfiles.map((p) => p.name.trim().toLowerCase()));
-    } catch (err) {
-      console.warn('RouteWard profile list before backup failed', err);
-    }
-    let backupName = baseName;
-    for (
-      let suffix = UI_CONFIG.RESET_BACKUP.FIRST_COLLISION_SUFFIX;
-      takenNames.has(backupName.toLowerCase()) &&
-      suffix <= UI_CONFIG.RESET_BACKUP.MAX_COLLISION_SUFFIX;
-      suffix += 1
-    ) {
-      backupName = `${baseName} ${suffix}`;
-    }
-    // The backup must succeed before anything is overwritten.
-    try {
-      const list = await routewardClient.saveNamedProfile(undefined, backupName);
-      const saved = Array.isArray(list)
-        ? list.find((p) => p.name === backupName)
-        : undefined;
-      return { name: backupName, profileId: saved?.profileId ?? null };
-    } catch (err) {
-      console.warn('RouteWard backup before overwrite failed', err);
-      pushToast(t(failedKey), 'error');
-      return null;
-    }
-  };
-
-  const handleResetToDefaults = async () => {
-    if (!diagnostics.daemonConnected) {
-      pushToast(t('app.toast.profile.reset_offline'), 'error');
-      return;
-    }
-    const backup = await backupCurrentProfile(
-      'app.toast.profile.reset_backup_name',
-      'app.toast.profile.reset_backup_failed'
-    );
-    if (!backup) {
-      return;
-    }
-    try {
-      await routewardClient.importProfileJson(
-        JSON.stringify(DEFAULT_PROFILE_DATA)
-      );
-      const list = await routewardClient.listNamedProfiles();
-      setNamedProfiles(list);
-      pushToast(
-        t('app.toast.profile.reset_done', { name: backup.name }),
-        'success'
-      );
-    } catch (err) {
-      pushErrorToast(err, 'app.toast.profile.error');
-    }
-  };
-
-  /**
-   * Imports a RouteWard profile JSON after saving the current profile as a
-   * named backup. The import is skipped when the backup fails; the success
-   * toast stays on screen with an Undo that restores the backup.
-   */
-  const importProfileWithBackup = async (json: string): Promise<void> => {
-    const backup = await backupCurrentProfile(
-      'app.toast.profile.import_backup_name',
-      'app.toast.profile.import_backup_failed'
-    );
-    if (!backup) {
-      return;
-    }
-    try {
-      await routewardClient.importProfileJson(json);
-    } catch (err) {
-      pushErrorToast(err, 'app.toast.profile.import_error');
-      return;
-    }
-    const backupId = backup.profileId;
-    pushToast(
-      t('app.toast.profile.imported_with_backup', { name: backup.name }),
-      'success',
-      backupId
-        ? {
-            label: t('app.toast.undo'),
-            onAction: () => {
-              runMutation(
-                () => routewardClient.switchNamedProfile(backupId),
-                () => pushToast(t('app.toast.undo_applied'), 'info'),
-                'app.toast.profile.error'
-              );
-            }
-          }
-        : undefined
-    );
-  };
+    runMutation
+  });
+  const { currentNetworkName, networkProfileRules, handleSetNetworkProfileRule } =
+    useNetworkAutoSwitch({
+      t,
+      daemonConnected: diagnostics.daemonConnected,
+      profileId: profile.profileId,
+      pushToast,
+      pushErrorToast
+    });
 
   const policyOrDefault = profile.securityPolicy || {
     killSwitchEnabled: true,
@@ -965,91 +676,6 @@ export const App: React.FC = () => {
         setShowTroubleshootModal(false);
       }
     );
-  };
-
-  const handleExportProfile = () => {
-    const json = routewardClient.exportProfileJson();
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${profile.name.toLowerCase().replace(/\s+/g, '-')}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    pushToast(t('app.toast.profile.exported'), 'info');
-  };
-
-  const handleImportProfileFile = (file: File) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        void importProfileWithBackup(reader.result);
-      }
-    };
-    reader.onerror = () => {
-      pushToast(t('app.toast.profile.import_error'), 'error');
-    };
-    reader.readAsText(file);
-  };
-
-  const handleDroppedFile = (file: File) => {
-    const lowerName = file.name.toLowerCase();
-    const isJson = lowerName.endsWith('.json') || file.type === 'application/json';
-    const isText =
-      lowerName.endsWith('.txt') ||
-      lowerName.endsWith('.uri') ||
-      file.type === 'text/plain';
-    if (!isJson && !isText) {
-      pushToast(t('app.dropzone.unsupported'), 'warning');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result !== 'string') return;
-      const content = reader.result.trim();
-      if (!content) return;
-      if (isText) {
-        runMutation(
-          () => routewardClient.importProxyUris(content),
-          (count) => {
-            if (count > 0) {
-              pushToast(t('app.toast.proxy.imported_uris', { count }));
-            } else {
-              pushToast(t('app.toast.proxy.clipboard_empty'), 'warning');
-            }
-          }
-        );
-        return;
-      }
-      try {
-        const parsed = JSON.parse(content) as Record<string, unknown>;
-        const isFoxyProxy =
-          Array.isArray(parsed?.data) ||
-          Boolean(parsed?.proxyPatterns) ||
-          (typeof parsed?.mode === 'string' && !parsed?.profileId);
-        if (isFoxyProxy) {
-          void routewardClient
-            .importFoxyProxyJson(content, [])
-            .then((res) => {
-              pushToast(
-                t('app.toast.foxyproxy.imported', { count: res.rules.length }),
-                'success'
-              );
-            })
-            .catch((err: unknown) => {
-              pushErrorToast(err, 'app.toast.foxyproxy.import_error');
-            });
-        } else {
-          void importProfileWithBackup(content);
-        }
-      } catch {
-        pushToast(t('app.toast.profile.import_error'), 'error');
-      }
-    };
-    reader.onerror = () => {
-      pushToast(t('app.toast.profile.import_error'), 'error');
-    };
-    reader.readAsText(file);
   };
 
   const securityPolicy = policyOrDefault;
