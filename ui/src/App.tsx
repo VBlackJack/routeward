@@ -47,8 +47,7 @@ import {
   FixAction,
   InterceptionMode,
   ProxyChain,
-  QueryLogsRequest,
-  RoutingRule
+  QueryLogsRequest
 } from './types/routeward';
 import {
   applyProxyRemovalToRule,
@@ -64,15 +63,6 @@ import {
   PROTECTION_HEALTH_TEXTS,
   resolveProxyReachability
 } from './services/protectionHealth';
-import {
-  diffSecurityChanges,
-  isUseCaseApplied,
-  planShieldToggle,
-  planUseCase,
-  ShieldMix,
-  SHIELD_SETTING_LABEL_KEYS
-} from './services/protectionPresets';
-import { DashboardUseCaseId } from './components/DashboardView';
 import {
   LiveConnectionsView,
   LiveDashboardView,
@@ -128,6 +118,7 @@ import { useGlobalShortcuts } from './services/useGlobalShortcuts';
 import { useLocaleSync } from './services/useLocaleSync';
 import { useNetworkAutoSwitch } from './services/useNetworkAutoSwitch';
 import { useProfiles } from './services/useProfiles';
+import { useProtectionPresets } from './services/useProtectionPresets';
 import { useSetupWizard } from './services/useSetupWizard';
 import { useSystemIntegration } from './services/useSystemIntegration';
 import { useToasts } from './services/useToasts';
@@ -138,13 +129,6 @@ import {
   useRouteWardProfile,
   useRouteWardRecentKillSwitchFailure
 } from './services/useRouteWardState';
-
-interface PendingConfirm {
-  title: string;
-  intro: string;
-  changes: string[];
-  onConfirm: () => void;
-}
 
 export const App: React.FC = () => {
   const { t, i18n } = useTranslation();
@@ -162,12 +146,6 @@ export const App: React.FC = () => {
   );
   const [proxyOutageDetected, setProxyOutageDetected] = useState(false);
   const [verifyRequestId, setVerifyRequestId] = useState(0);
-  const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(
-    null
-  );
-  /** The user's own anti-leak mix, kept while the all-in-one shield is on. */
-  const [rememberedShieldMix, setRememberedShieldMix] =
-    useState<ShieldMix | null>(null);
 
   const profile = useRouteWardProfile();
   const diagnostics = useRouteWardDiagnostics();
@@ -256,154 +234,19 @@ export const App: React.FC = () => {
     });
   const { draggingFile, dropZoneHandlers } = useFileDrop({ handleDroppedFile });
 
-  const policyOrDefault = profile.securityPolicy || {
-    killSwitchEnabled: true,
-    blockUdpOnTcpOnlyProxy: true,
-    strictDnsNoLocalFallback: true
-  };
-
-  /** Applies a card and offers an undo that restores the previous switches and rules. */
-  const applyUseCase = async (useCase: DashboardUseCaseId) => {
-    const plan = planUseCase(useCase, {
-      t,
-      proxies: profile.proxies,
-      chains: profile.chains
-    });
-    const { changed, previous } = diffSecurityChanges(
-      policyOrDefault,
-      plan.security
-    );
-    const previousRules = plan.rules
-      .map((rule) => profile.rules.find((r) => r.id === rule.id))
-      .filter((rule): rule is RoutingRule => Boolean(rule));
-    const createdRuleIds = plan.rules
-      .filter((rule) => !profile.rules.some((r) => r.id === rule.id))
-      .map((rule) => rule.id);
-
-    try {
-      if (changed.length > 0) {
-        await routewardClient.updateSecurityPolicy(plan.security);
-      }
-      for (const rule of plan.rules) {
-        await routewardClient.upsertRule(rule);
-      }
-    } catch (err) {
-      pushErrorToast(err);
-      return;
-    }
-
-    pushToast(
-      t(
-        plan.skippedProxyRule
-          ? 'app.toast.usecase.applied_direct_no_proxy'
-          : 'app.toast.usecase.applied'
-      ),
-      plan.skippedProxyRule ? 'info' : 'success',
-      {
-        label: t('app.toast.undo'),
-        onAction: () => {
-          runMutation(
-            async () => {
-              if (changed.length > 0) {
-                await routewardClient.updateSecurityPolicy(previous);
-              }
-              for (const id of createdRuleIds) {
-                await routewardClient.removeRule(id);
-              }
-              for (const rule of previousRules) {
-                await routewardClient.upsertRule(rule);
-              }
-            },
-            () => pushToast(t('app.toast.undo_applied'), 'info')
-          );
-        }
-      }
-    );
-  };
-
-  /** Several settings change at once, so a plain-language summary is shown first. */
-  const handleApplyUseCase = (useCase: DashboardUseCaseId) => {
-    const plan = planUseCase(useCase, {
-      t,
-      proxies: profile.proxies,
-      chains: profile.chains
-    });
-    if (
-      isUseCaseApplied(
-        useCase,
-        policyOrDefault,
-        profile.rules,
-        profile.proxies,
-        profile.chains
-      )
-    ) {
-      pushToast(t('app.toast.usecase.already_applied'), 'info');
-      return;
-    }
-    const { changed } = diffSecurityChanges(policyOrDefault, plan.security);
-    const newRules = plan.rules.filter(
-      (rule) => !profile.rules.some((r) => r.id === rule.id && r.enabled)
-    );
-    setPendingConfirm({
-      title: t('dashboard.confirm.usecase_title', {
-        name: t(`dashboard.simple.uc_${useCase}_title`)
-      }),
-      intro: t('dashboard.confirm.intro'),
-      changes: [
-        ...changed.map((key) => t(SHIELD_SETTING_LABEL_KEYS[key])),
-        ...newRules.map((rule) =>
-          t('dashboard.confirm.rule_line', { name: rule.name })
-        )
-      ],
-      onConfirm: () => {
-        void applyUseCase(useCase);
-      }
-    });
-  };
-
-  /** The all-in-one shield: turning it on asks first, turning it off restores the earlier mix. */
-  const handleToggleAllShields = (next: boolean) => {
-    const plan = planShieldToggle(policyOrDefault, next, rememberedShieldMix);
-    const apply = () => {
-      runMutation(
-        () => routewardClient.updateSecurityPolicy(plan.apply),
-        () => {
-          setRememberedShieldMix(plan.remember);
-          pushToast(
-            t(
-              next
-                ? 'app.toast.shield.turned_on'
-                : 'app.toast.shield.turned_off'
-            ),
-            next ? 'success' : 'info',
-            {
-              label: t('app.toast.undo'),
-              onAction: () => {
-                runMutation(
-                  () => routewardClient.updateSecurityPolicy(plan.undo),
-                  () => {
-                    setRememberedShieldMix(next ? null : rememberedShieldMix);
-                    pushToast(t('app.toast.undo_applied'), 'info');
-                  }
-                );
-              }
-            }
-          );
-        }
-      );
-    };
-    if (!next) {
-      apply();
-      return;
-    }
-    const { changed } = diffSecurityChanges(policyOrDefault, plan.apply);
-    setPendingConfirm({
-      title: t('dashboard.confirm.shield_title'),
-      intro: t('dashboard.confirm.intro'),
-      changes: changed.map((key) => t(SHIELD_SETTING_LABEL_KEYS[key])),
-      onConfirm: apply
-    });
-  };
+  const {
+    pendingConfirm,
+    setPendingConfirm,
+    securityPolicy,
+    handleApplyUseCase,
+    handleToggleAllShields
+  } = useProtectionPresets({
+    t,
+    profile,
+    pushToast,
+    pushErrorToast,
+    runMutation
+  });
 
   const [unreachableProxyIds, setUnreachableProxyIds] = useState<string[]>([]);
   const [reachableProxyIds, setReachableProxyIds] = useState<string[]>([]);
@@ -677,8 +520,6 @@ export const App: React.FC = () => {
       }
     );
   };
-
-  const securityPolicy = policyOrDefault;
 
   const isEngineRunning = diagnostics.daemonConnected && diagnostics.running;
   const activePrimaryProxy = profile.proxies.find((p) => p.enabled) ?? null;
