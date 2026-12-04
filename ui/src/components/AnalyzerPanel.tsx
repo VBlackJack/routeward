@@ -181,7 +181,7 @@ export const AnalyzerPanel: React.FC<AnalyzerPanelProps> = ({
                         ? setConfirmingPause(finding.fix)
                         : onFix(finding.fix)
                     }
-                    className="tf-surface-alt px-3 py-1.5 text-xs font-semibold text-tf-accent hover:border-tf-accent"
+                    className="tf-surface-alt px-3 py-1.5 text-xs font-semibold text-tf-primary hover:border-tf-accent"
                   >
                     {t(buttonKey)}
                   </button>

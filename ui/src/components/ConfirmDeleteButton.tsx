@@ -77,7 +77,7 @@ export const ConfirmDeleteButton: React.FC<ConfirmDeleteButtonProps> = ({
         onClick={onArm}
         title={title}
         aria-label={ariaLabel}
-        className="rounded p-1.5 text-tf-secondary transition hover:bg-tf-surface-alt hover:text-tf-red"
+        className="rounded p-1.5 text-tf-secondary transition hover:bg-tf-surface-alt hover:text-tf-primary"
       >
         <Trash2 className="h-4 w-4" />
       </button>

@@ -66,7 +66,7 @@ export const ProcessLauncherModal: React.FC<ProcessLauncherModalProps> = ({
       <div className="tf-card w-full max-w-lg p-6 shadow-2xl">
         <div className="flex items-start justify-between border-b border-tf-border pb-4">
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-tf-md bg-tf-accent/20 text-tf-accent">
+            <div className="flex h-9 w-9 items-center justify-center rounded-tf-md bg-tf-accent/20 text-tf-primary">
               <Terminal className="h-5 w-5" />
             </div>
             <div>

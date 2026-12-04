@@ -53,7 +53,7 @@ export const DnsView: React.FC<DnsViewProps> = ({
         </div>
         <button
           onClick={onFlush}
-          className="tf-surface-alt flex items-center gap-1.5 px-3 py-2 text-xs text-tf-secondary hover:text-tf-red"
+          className="tf-surface-alt flex items-center gap-1.5 px-3 py-2 text-xs text-tf-secondary hover:text-tf-primary"
         >
           <Trash2 className="h-3.5 w-3.5" />
           {t('dns.header.flush_button')}

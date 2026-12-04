@@ -60,7 +60,7 @@ import { LogsView } from './LogsView';
 import { ExperienceMode } from './QuickSetupWizardModal';
 import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 
-interface SettingsViewProps {
+export interface SettingsViewProps {
   diagnostics: SystemDiagnostics;
   securityPolicy: SecurityPolicyConfig;
   experienceMode: ExperienceMode;
@@ -515,7 +515,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               }}
               className={`flex shrink-0 items-center gap-1.5 rounded-tf-md px-3 py-1.5 text-xs font-semibold transition ${
                 autostartEnabled
-                  ? 'border border-tf-accent bg-tf-accent/20 text-tf-accent'
+                  ? 'border border-tf-accent bg-tf-accent/20 text-tf-primary'
                   : 'tf-surface text-tf-secondary hover:text-tf-primary'
               }`}
             >
@@ -586,7 +586,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <div className="flex items-center gap-1.5 font-semibold text-tf-primary">
                         <span className="truncate">{prof.name}</span>
                         {prof.active && (
-                          <span className="rounded bg-tf-accent/20 px-1.5 py-0.5 text-[10px] font-bold text-tf-accent">
+                          <span className="rounded bg-tf-accent/20 px-1.5 py-0.5 text-[10px] font-bold text-tf-primary">
                             {t('settings.profiles.active_badge')}
                           </span>
                         )}
@@ -728,7 +728,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
             </div>
-            {!armedResetDefaults ? (
+            {!diagnostics.daemonConnected ? (
+              <div className="flex shrink-0 flex-col items-end gap-1">
+                <button
+                  type="button"
+                  disabled
+                  aria-describedby="reset-defaults-offline-hint"
+                  className="tf-surface flex items-center gap-1.5 border-tf-orange/50 px-3 py-1.5 text-xs font-semibold text-tf-orange disabled:opacity-60"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>{t('settings.system.reset_button')}</span>
+                </button>
+                <div
+                  id="reset-defaults-offline-hint"
+                  className="max-w-xs text-right text-[11px] text-tf-secondary"
+                >
+                  {t('settings.system.reset_offline_hint')}
+                </div>
+              </div>
+            ) : !armedResetDefaults ? (
               <button
                 type="button"
                 disabled={resettingDefaults}

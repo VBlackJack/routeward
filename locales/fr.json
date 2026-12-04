@@ -175,7 +175,10 @@
         "switched": "Profil changé",
         "auto_switched": "Profil changé automatiquement pour ce réseau",
         "deleted": "Profil supprimé",
-        "reset_done": "Réglages par défaut rétablis (votre ancien profil a été sauvegardé)",
+        "reset_done": "Réglages par défaut rétablis. Vos anciens réglages sont conservés dans le profil \"{{name}}\"",
+        "reset_backup_name": "Sauvegarde {{stamp}}",
+        "reset_backup_failed": "Réinitialisation annulée : vos réglages actuels n'ont pas pu être sauvegardés d'abord, rien n'a été modifié",
+        "reset_offline": "Réinitialisation impossible : le service n'est pas connecté, vos réglages actuels ne peuvent donc pas être sauvegardés d'abord",
         "error": "L'action sur le profil a échoué"
       },
       "foxyproxy": {
@@ -644,6 +647,7 @@
         "password_unchanged_placeholder": "Inchangé (conservé par le démon)",
         "replace_password_action": "Remplacer le mot de passe",
         "cancel_replace_password": "Conserver le mot de passe actuel",
+        "password_reenter_hint": "Le serveur, le port, le protocole, les réglages TLS ou l'identifiant ont changé : le mot de passe enregistré n'est plus conservé. Saisissez-le à nouveau pour enregistrer.",
         "udp_label": "Activer UDP Associate",
         "tls_label": "Activer le transport TLS",
         "tls_skip_verify_label": "Ignorer la vérification du certificat TLS (Non sécurisé - labo uniquement)",
@@ -1305,7 +1309,8 @@
       "reset_title": "Rétablir les réglages par défaut",
       "reset_desc": "Remet une configuration saine si une règle bloque un site. Votre profil actuel est sauvegardé automatiquement avant.",
       "reset_button": "Réinitialiser",
-      "reset_confirm": "Confirmer la réinitialisation"
+      "reset_confirm": "Confirmer la réinitialisation",
+      "reset_offline_hint": "Indisponible tant que le service n'est pas connecté : vos réglages actuels ne pourraient pas être sauvegardés d'abord."
     },
     "profiles": {
       "title": "Profils nommés (bascule rapide)",

@@ -104,10 +104,8 @@ export const UI_CONFIG = {
   LONG_REQUEST_TIMEOUT_MS: 120000,
   /** Maximum rows rendered at once in live Connections and Logs tables before windowing. */
   MAX_RENDERED_TABLE_ROWS: 250,
-  /** Auto-dismiss delay for non-error toasts; error toasts stay until dismissed. */
+  /** Auto-dismiss delay for plain toasts; error and Undo toasts stay until dismissed. */
   TOAST_DURATION_MS: 3200,
-  /** Extended auto-dismiss delay for toasts that carry an Undo action. */
-  TOAST_UNDO_DURATION_MS: 6000,
   /** Seconds in one minute, used to turn a pause length in minutes into the daemon's seconds. */
   SECONDS_PER_MINUTE: 60,
   /** Pause length (minutes) offered by the outage banner and the troubleshooter. */

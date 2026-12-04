@@ -51,7 +51,7 @@ import { findConnectionToExplain } from '../services/activityWhy';
 import { ActivityWhy } from './ActivityWhy';
 import { ExperienceMode } from './QuickSetupWizardModal';
 
-interface ConnectionsViewProps {
+export interface ConnectionsViewProps {
   connections: TrackedConnection[];
   proxies: ProxyNode[];
   chains?: ProxyChain[];
@@ -426,7 +426,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                     className={`flex items-center gap-1.5 rounded-tf-md px-3 py-1.5 text-xs font-semibold transition ${
                       group.routeKind === 'proxied'
                         ? 'bg-tf-accent text-tf-bg'
-                        : 'tf-surface-alt text-tf-accent hover:border-tf-accent'
+                        : 'tf-surface-alt text-tf-primary hover:border-tf-accent'
                     }`}
                   >
                     <Server className="h-3.5 w-3.5" />
@@ -456,7 +456,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                     className={`flex items-center gap-1.5 rounded-tf-md px-3 py-1.5 text-xs font-semibold transition ${
                       group.routeKind === 'blocked'
                         ? 'bg-tf-red text-tf-bg'
-                        : 'tf-surface-alt text-tf-red hover:border-tf-red'
+                        : 'tf-surface-alt text-tf-primary hover:border-tf-red'
                     }`}
                   >
                     <Ban className="h-3.5 w-3.5" />
@@ -662,10 +662,10 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                           <span
                             className={`rounded-tf-sm px-2 py-0.5 font-mono text-[11px] font-semibold ${
                               conn.status === 'blocked'
-                                ? 'bg-tf-red/20 text-tf-red'
+                                ? 'bg-tf-red/20 text-tf-primary'
                                 : conn.routeLabel === 'DIRECT'
                                   ? 'bg-tf-green/20 text-tf-green'
-                                  : 'bg-tf-accent/20 text-tf-accent'
+                                  : 'bg-tf-accent/20 text-tf-primary'
                             }`}
                           >
                             {conn.routeLabel}
@@ -689,7 +689,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                               conn.status === 'active'
                                 ? 'bg-tf-green/20 text-tf-green'
                                 : conn.status === 'blocked'
-                                  ? 'bg-tf-red/20 text-tf-red'
+                                  ? 'bg-tf-red/20 text-tf-primary'
                                   : 'bg-tf-surface-alt text-tf-secondary'
                             }`}
                           >
@@ -793,7 +793,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                     </span>
                   </div>
                   {selectedConnection.errorDetail && (
-                    <div className="mt-2 rounded border border-tf-red/40 bg-tf-red/10 p-2 text-tf-red break-words">
+                    <div className="mt-2 rounded border border-tf-red/40 bg-tf-red/10 p-2 text-tf-primary break-words">
                       <div className="text-[10px] font-bold uppercase">
                         {t('connections.inspector.drawer.error_detail')}
                       </div>
@@ -836,7 +836,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                     onClick={() =>
                       buildQuickProcessRule(selectedConnection, 'block')
                     }
-                    className="tf-surface-alt flex items-center justify-center gap-2 py-2 text-xs font-semibold text-tf-red hover:border-tf-red"
+                    className="tf-surface-alt flex items-center justify-center gap-2 py-2 text-xs font-semibold text-tf-primary hover:border-tf-red"
                   >
                     <Ban className="h-3.5 w-3.5" />
                     {t('connections.inspector.drawer.block_process')}
@@ -868,7 +868,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
               <div className="mt-4 border-t border-tf-border pt-3">
                 <button
                   onClick={() => onTerminateConnection(selectedConnection.id)}
-                  className="flex w-full items-center justify-center gap-2 rounded-tf-md border border-tf-red bg-tf-red/15 py-2 text-xs font-bold text-tf-red hover:bg-tf-red/25"
+                  className="flex w-full items-center justify-center gap-2 rounded-tf-md border border-tf-red bg-tf-red/15 py-2 text-xs font-bold text-tf-primary hover:bg-tf-red/25"
                 >
                   <PowerOff className="h-3.5 w-3.5" />
                   {t('connections.inspector.drawer.terminate_socket')}

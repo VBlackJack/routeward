@@ -175,7 +175,10 @@
         "switched": "Profile changed",
         "auto_switched": "Profile changed automatically for this network",
         "deleted": "Profile deleted",
-        "reset_done": "Default settings restored (your previous profile was backed up)",
+        "reset_done": "Default settings restored. Your previous settings are kept in the profile \"{{name}}\"",
+        "reset_backup_name": "Backup {{stamp}}",
+        "reset_backup_failed": "Reset cancelled: your current settings could not be saved first, so nothing was changed",
+        "reset_offline": "Reset unavailable: the service is not connected, so your current settings cannot be saved first",
         "error": "The profile action failed"
       },
       "foxyproxy": {
@@ -644,6 +647,7 @@
         "password_unchanged_placeholder": "Unchanged (stored in daemon)",
         "replace_password_action": "Replace Password",
         "cancel_replace_password": "Keep Existing Password",
+        "password_reenter_hint": "The server, port, protocol, TLS settings or username changed, so the stored password is no longer kept. Enter the password again to save.",
         "udp_label": "Enable UDP Associate",
         "tls_label": "Enable TLS Transport",
         "tls_skip_verify_label": "Skip TLS certificate verification (Insecure - lab only)",
@@ -1305,7 +1309,8 @@
       "reset_title": "Restore Default Settings",
       "reset_desc": "Restores a clean baseline if a rule breaks an app or website. Your current profile is automatically backed up first.",
       "reset_button": "Reset Defaults",
-      "reset_confirm": "Confirm Reset"
+      "reset_confirm": "Confirm Reset",
+      "reset_offline_hint": "Unavailable while the service is not connected: your current settings could not be saved first."
     },
     "profiles": {
       "title": "Named Profiles (Quick Switch)",
