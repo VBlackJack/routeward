@@ -15,7 +15,9 @@
  */
 
 use crate::commands::{DesktopCommandBridge, SystemOpError};
-use crate::security::{extract_json_body, validate_loopback_http_request_with_method};
+use crate::security::{
+    extract_json_body, loopback_origin, validate_loopback_http_request_with_method,
+};
 use crate::sse::stream_sse_events;
 use crate::{parse_hex_colorref, resolve_palette_window_appearance, DesktopWindowCommand};
 use routeward_core::config::{InterceptionMode, ProfileConfig, ProxyChain, ProxyNode, RoutingRule};
@@ -37,7 +39,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
 
-pub const HTTP_REQ_BUFFER_BYTES: usize = 65536;
 const HTTP_MAX_HEADER_BYTES: usize = 16384;
 const HTTP_MAX_BODY_BYTES: usize = 1024 * 1024;
 const HTTP_READ_TIMEOUT_MS: u64 = 2000;
@@ -48,6 +49,8 @@ pub const HTTP_REQUEST_TOTAL_DEADLINE_MS: u64 = 5000;
 const REQUEST_TIMEOUT_STATUS: u16 = 408;
 /// HTTP status returned when a system operation (proxy, PAC, autostart, launch) fails.
 const SYSTEM_ERROR_STATUS: u16 = 500;
+/// Cap on concurrent `/api/events` streams, kept apart from the short-request admission slots.
+const LOOPBACK_MAX_SSE_STREAMS: usize = 16;
 
 /// Reads one request within [`HTTP_REQUEST_TOTAL_DEADLINE_MS`].
 async fn read_bounded_http_request(stream: &mut TcpStream) -> Result<String, u16> {
@@ -468,23 +471,20 @@ async fn handle_activity_and_diagnostics_routes(
     }
 
     if path.starts_with("/api/connections/terminate") {
-        if let Some(rejection) = require_post(method, &json_ct) {
-            return Some(rejection);
-        }
-        let parsed: Result<TerminateConnectionRequest, _> = serde_json::from_str(body_str);
-        return Some(match parsed {
-            Ok(req) => match bridge.terminate_connection(req.connection_id).await {
-                Ok(terminated) => {
-                    ok_json_response(&serde_json::json!({ "terminated": terminated }), json_ct)
-                }
-                Err(err) => ipc_error_response(&err, json_ct),
-            },
-            Err(err) => {
-                let json = serde_json::to_vec(&serde_json::json!({ "error": err.to_string() }))
-                    .unwrap_or_default();
-                (400, json_ct, json)
-            }
-        });
+        return Some(
+            post_json_route(
+                method,
+                body_str,
+                json_ct,
+                |req: TerminateConnectionRequest| async move {
+                    bridge
+                        .terminate_connection(req.connection_id)
+                        .await
+                        .map(|terminated| serde_json::json!({ "terminated": terminated }))
+                },
+            )
+            .await,
+        );
     }
 
     if path.starts_with("/api/connections/clear") {
@@ -532,22 +532,15 @@ async fn handle_engine_and_ui_routes(
     let json_ct = JSON_CONTENT_TYPE.to_string();
 
     if path.starts_with("/api/engine/toggle") {
-        if let Some(rejection) = require_post(method, &json_ct) {
-            return Some(rejection);
-        }
-        match serde_json::from_str::<ToggleEngineRequest>(body_str) {
-            Ok(parsed) => {
-                return Some(match bridge.toggle_engine(parsed.start).await {
-                    Ok(diag) => ok_json_response(&diag, json_ct),
-                    Err(err) => ipc_error_response(&err, json_ct),
-                });
-            }
-            Err(err) => {
-                let json = serde_json::to_vec(&serde_json::json!({ "error": err.to_string() }))
-                    .unwrap_or_default();
-                return Some((400, json_ct, json));
-            }
-        }
+        return Some(
+            post_json_route(
+                method,
+                body_str,
+                json_ct,
+                |req: ToggleEngineRequest| async move { bridge.toggle_engine(req.start).await },
+            )
+            .await,
+        );
     }
 
     if path.starts_with("/api/engine/pause") {
@@ -581,22 +574,15 @@ async fn handle_engine_and_ui_routes(
     }
 
     if path.starts_with("/api/engine/mode") {
-        if let Some(rejection) = require_post(method, &json_ct) {
-            return Some(rejection);
-        }
-        match serde_json::from_str::<SetModeRequest>(body_str) {
-            Ok(req) => {
-                return Some(match bridge.set_interception_mode(req.mode).await {
-                    Ok(diag) => ok_json_response(&diag, json_ct),
-                    Err(err) => ipc_error_response(&err, json_ct),
-                });
-            }
-            Err(err) => {
-                let json = serde_json::to_vec(&serde_json::json!({ "error": err.to_string() }))
-                    .unwrap_or_default();
-                return Some((400, json_ct, json));
-            }
-        }
+        return Some(
+            post_json_route(
+                method,
+                body_str,
+                json_ct,
+                |req: SetModeRequest| async move { bridge.set_interception_mode(req.mode).await },
+            )
+            .await,
+        );
     }
 
     if path.starts_with("/api/daemon/start") {
@@ -655,23 +641,15 @@ async fn handle_engine_and_ui_routes(
     }
 
     if path.starts_with("/api/profile/replace") {
-        if let Some(rejection) = require_post(method, &json_ct) {
-            return Some(rejection);
-        }
-        match serde_json::from_str::<ProfileConfig>(body_str) {
-            Ok(profile) => match bridge.replace_profile(profile).await {
-                Ok(updated) => {
-                    let json = serde_json::to_vec(&updated).unwrap_or_default();
-                    return Some((200, json_ct, json));
-                }
-                Err(err) => return Some(ipc_error_response(&err, json_ct)),
-            },
-            Err(err) => {
-                let json = serde_json::to_vec(&serde_json::json!({ "error": err.to_string() }))
-                    .unwrap_or_default();
-                return Some((400, json_ct, json));
-            }
-        }
+        return Some(
+            post_json_route(
+                method,
+                body_str,
+                json_ct,
+                |profile: ProfileConfig| async move { bridge.replace_profile(profile).await },
+            )
+            .await,
+        );
     }
 
     if path.starts_with("/api/theme") {
@@ -1256,6 +1234,7 @@ pub fn http_status_line(code: u16) -> &'static str {
         403 => "HTTP/1.1 403 Forbidden",
         404 => "HTTP/1.1 404 Not Found",
         405 => "HTTP/1.1 405 Method Not Allowed",
+        408 => "HTTP/1.1 408 Request Timeout",
         409 => "HTTP/1.1 409 Conflict",
         413 => "HTTP/1.1 413 Payload Too Large",
         422 => "HTTP/1.1 422 Unprocessable Entity",
@@ -1263,6 +1242,19 @@ pub fn http_status_line(code: u16) -> &'static str {
         503 => "HTTP/1.1 503 Service Unavailable",
         _ => "HTTP/1.1 500 Internal Server Error",
     }
+}
+
+/// Writes a short JSON answer with the standard security headers and closes the connection. Used
+/// for the refusals sent before a request reaches a route (timeout, size, auth, saturation).
+async fn write_simple_json_response(stream: &mut TcpStream, status_line: &str, body: &[u8]) {
+    let header = format!(
+        "{status_line}\r\nContent-Type: {JSON_CONTENT_TYPE}\r\nContent-Length: {}\r\nCache-Control: no-store, no-cache, must-revalidate\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(header.as_bytes()).await;
+    let _ = stream.write_all(body).await;
+    let _ = stream.flush().await;
+    let _ = stream.shutdown().await;
 }
 
 pub async fn serve_loopback_http_connection<FStatic>(
@@ -1279,60 +1271,41 @@ pub async fn serve_loopback_http_connection<FStatic>(
     let _ = stream.set_nodelay(true);
     let req = match read_bounded_http_request(&mut stream).await {
         Ok(r) => r,
-        Err(413) => {
-            let body = b"{\"error\":\"payload_too_large\"}";
-            let resp = format!(
-                "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store, no-cache, must-revalidate\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            let _ = stream.write_all(resp.as_bytes()).await;
-            let _ = stream.write_all(body).await;
-            let _ = stream.flush().await;
-            let _ = stream.shutdown().await;
+        Err(status @ (408 | 413)) => {
+            let body: &[u8] = if status == REQUEST_TIMEOUT_STATUS {
+                b"{\"error\":\"request_timeout\"}"
+            } else {
+                b"{\"error\":\"payload_too_large\"}"
+            };
+            write_simple_json_response(&mut stream, http_status_line(status), body).await;
             return;
         }
         Err(_) => return,
     };
 
-    let (method, path) = match validate_loopback_http_request_with_method(
-        &req,
-        bound_port,
-        expected_token,
-    ) {
-        Ok(valid) => valid,
-        Err(rejection) => {
-            let status = rejection.status_line();
-            let body = b"{\"error\":\"forbidden\"}";
-            let resp = format!(
-                    "{status}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store, no-cache, must-revalidate\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-            let _ = stream.write_all(resp.as_bytes()).await;
-            let _ = stream.write_all(body).await;
-            let _ = stream.flush().await;
-            let _ = stream.shutdown().await;
-            return;
-        }
-    };
+    let (method, path) =
+        match validate_loopback_http_request_with_method(&req, bound_port, expected_token) {
+            Ok(valid) => valid,
+            Err(rejection) => {
+                write_simple_json_response(
+                    &mut stream,
+                    rejection.status_line(),
+                    b"{\"error\":\"forbidden\"}",
+                )
+                .await;
+                return;
+            }
+        };
 
     // SSE streams are long-lived and use their own dedicated concurrency cap so they never
     // starve short-lived `/api/*` requests sharing the `admission` semaphore.
     if path.starts_with("/api/events") {
-        const LOOPBACK_MAX_SSE_STREAMS: usize = 16;
         static SSE_SLOTS: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
         let sse_slots =
             SSE_SLOTS.get_or_init(|| tokio::sync::Semaphore::new(LOOPBACK_MAX_SSE_STREAMS));
         let Ok(_sse_permit) = sse_slots.try_acquire() else {
-            let body = b"{\"error\":\"busy\"}";
-            let resp = format!(
-                "{}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store, no-cache, must-revalidate\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
-                http_status_line(503),
-                body.len()
-            );
-            let _ = stream.write_all(resp.as_bytes()).await;
-            let _ = stream.write_all(body).await;
-            let _ = stream.flush().await;
-            let _ = stream.shutdown().await;
+            write_simple_json_response(&mut stream, http_status_line(503), b"{\"error\":\"busy\"}")
+                .await;
             return;
         };
         stream_sse_events(stream, bound_port, bridge).await;
@@ -1345,16 +1318,12 @@ pub async fn serve_loopback_http_connection<FStatic>(
         Some(slots) => match slots.try_acquire() {
             Ok(permit) => Some(permit),
             Err(_) => {
-                let body = b"{\"error\":\"busy\"}";
-                let resp = format!(
-                    "{}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store, no-cache, must-revalidate\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+                write_simple_json_response(
+                    &mut stream,
                     http_status_line(503),
-                    body.len()
-                );
-                let _ = stream.write_all(resp.as_bytes()).await;
-                let _ = stream.write_all(body).await;
-                let _ = stream.flush().await;
-                let _ = stream.shutdown().await;
+                    b"{\"error\":\"busy\"}",
+                )
+                .await;
                 return;
             }
         },
@@ -1362,7 +1331,7 @@ pub async fn serve_loopback_http_connection<FStatic>(
     };
 
     let body_str = extract_json_body(&req);
-    let allowed_origin = format!("http://127.0.0.1:{bound_port}");
+    let allowed_origin = loopback_origin(bound_port);
 
     if let Some((status_code, content_type, payload)) =
         handle_api_route(&method, &path, body_str, bridge, on_window_cmd).await

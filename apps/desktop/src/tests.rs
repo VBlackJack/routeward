@@ -17,7 +17,7 @@
 use super::*;
 use routeward_core::interceptor::RouteWardController;
 use routeward_core::ipc::protocol::DaemonFullState;
-use routeward_core::ipc::{generate_ephemeral_token, DaemonIpcService};
+use routeward_core::ipc::{generate_ephemeral_token, DaemonIpcService, IpcCallError};
 use routeward_core::telemetry::LogLevel;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -80,6 +80,74 @@ fn validates_host_origin_and_token_on_api_routes() {
         validate_loopback_http_request(&bad_token_req, port, token),
         Err(HttpSecurityRejection::InvalidToken)
     );
+}
+
+#[test]
+fn request_without_crlf_header_terminator_is_malformed() {
+    let port = 54321;
+    let token = "secret-ephemeral-token-123";
+    // Valid headers, but terminated with bare LF: the reader never produces this, so it is
+    // rejected instead of the whole text being read as headers.
+    let lf_only =
+        format!("GET /api/state HTTP/1.1\nHost: 127.0.0.1:{port}\nX-RouteWard-Token: {token}\n\n");
+    assert_eq!(
+        validate_loopback_http_request(&lf_only, port, token),
+        Err(HttpSecurityRejection::MalformedRequest)
+    );
+    // No blank line at all.
+    let unterminated = format!(
+        "GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-RouteWard-Token: {token}\r\n"
+    );
+    assert_eq!(
+        validate_loopback_http_request(&unterminated, port, token),
+        Err(HttpSecurityRejection::MalformedRequest)
+    );
+    assert_eq!(extract_json_body("GET / HTTP/1.1\n\n{}"), "");
+}
+
+#[tokio::test]
+async fn slow_drip_client_receives_a_real_408_response() {
+    let constants = SystemConstants::load_embedded().expect("SystemConstants");
+    let mut profile = ProfileConfig::load_embedded_default().expect("Default profile");
+    profile.enable_logging = false;
+    let bridge = Arc::new(DesktopCommandBridge::new(constants, profile, "en"));
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback listener");
+    let port = listener.local_addr().expect("local_addr").port();
+    let bridge_for_server = Arc::clone(&bridge);
+    let server_task = tokio::spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await {
+            serve_loopback_api_connection(stream, port, "token", &bridge_for_server).await;
+        }
+    });
+
+    let client = TcpStream::connect(format!("127.0.0.1:{port}"))
+        .await
+        .expect("connect");
+    let (mut read_half, mut write_half) = client.into_split();
+    let drip = tokio::spawn(async move {
+        // One byte per interval, well inside the per-read timeout, never completing the request.
+        for _ in 0..80 {
+            if write_half.write_all(b"G").await.is_err() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    let mut resp = Vec::new();
+    tokio::time::timeout(Duration::from_secs(15), read_half.read_to_end(&mut resp))
+        .await
+        .expect("the server must answer once the total deadline elapses")
+        .expect("read response");
+    let text = String::from_utf8_lossy(&resp);
+    assert!(
+        text.starts_with("HTTP/1.1 408 Request Timeout"),
+        "expected a 408 response, got: {text}"
+    );
+    assert!(text.contains("request_timeout"));
+    drip.abort();
+    server_task.abort();
 }
 
 #[test]
@@ -987,6 +1055,7 @@ async fn engine_toggle_route_validates_payload_and_surfaces_transport_errors() {
 fn http_status_line_covers_payload_too_large_and_unprocessable_entity() {
     use crate::http_status_line;
 
+    assert_eq!(http_status_line(408), "HTTP/1.1 408 Request Timeout");
     assert_eq!(http_status_line(413), "HTTP/1.1 413 Payload Too Large");
     assert_eq!(http_status_line(422), "HTTP/1.1 422 Unprocessable Entity");
     assert_eq!(http_status_line(409), "HTTP/1.1 409 Conflict");
@@ -1414,6 +1483,26 @@ fn desktop_locale_follows_the_operating_system_language() {
     assert_eq!(locale_from_os_name("de-DE"), "en");
     assert_eq!(locale_from_os_name(""), "en");
     assert!(matches!(os_default_locale(), "en" | "fr"));
+}
+
+#[test]
+fn set_locale_uses_the_shared_resolver_with_english_fallback() {
+    let constants = SystemConstants::load_embedded().expect("SystemConstants");
+    let mut profile = ProfileConfig::load_embedded_default().expect("Default profile");
+    profile.enable_logging = false;
+    let bridge = DesktopCommandBridge::new(constants, profile, "fr");
+
+    assert_eq!(bridge.set_locale("de"), "en");
+    assert_eq!(bridge.set_locale("fr-CA"), "fr");
+    assert_eq!(bridge.set_locale("en-US"), "en");
+    assert_eq!(bridge.set_locale(""), "en");
+}
+
+#[test]
+fn bundle_assembly_failure_is_a_server_side_500() {
+    let err = crate::commands::bundle_assembly_error();
+    assert!(matches!(err, IpcCallError::Protocol(_)));
+    assert_eq!(crate::routes::ipc_error_status(&err), 500);
 }
 
 #[test]

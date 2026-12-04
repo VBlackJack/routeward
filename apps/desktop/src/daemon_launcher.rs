@@ -19,7 +19,6 @@ use routeward_core::error::{
     DAEMON_EXIT_NOT_ELEVATED,
 };
 use routeward_core::ipc::transport::DaemonIpcProbe;
-use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -300,13 +299,6 @@ pub fn is_plausible_sid(sid: &str) -> bool {
     })
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DaemonStartOutcome {
-    pub launched: bool,
-    pub connected: bool,
-}
-
 #[derive(Default)]
 pub struct DaemonStartGuard {
     in_flight: Arc<AtomicBool>,
@@ -509,16 +501,6 @@ pub async fn start_privileged_daemon_with_release(
             .await
             .map_err(|e| DaemonLaunchError::LaunchFailed(e.to_string()))?
     }
-}
-
-pub async fn start_privileged_daemon(
-    guard: &DaemonStartGuard,
-    locale: &str,
-) -> Result<LaunchOutcome, DaemonLaunchError> {
-    let release = guard
-        .try_acquire()
-        .ok_or(DaemonLaunchError::AlreadyInFlight)?;
-    start_privileged_daemon_with_release(&release, locale).await
 }
 
 #[cfg(windows)]

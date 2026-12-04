@@ -34,6 +34,11 @@ impl HttpSecurityRejection {
     }
 }
 
+/// The origin (`http://127.0.0.1:<port>`) of the loopback UI server.
+pub(crate) fn loopback_origin(port: u16) -> String {
+    format!("http://127.0.0.1:{port}")
+}
+
 /// Constant-time byte comparison to prevent timing side-channels when verifying the desktop loopback token.
 pub fn constant_time_eq(a: &str, b: &str) -> bool {
     let a_bytes = a.as_bytes();
@@ -55,11 +60,12 @@ pub fn validate_loopback_http_request_with_method(
     expected_port: u16,
     expected_token: &str,
 ) -> Result<(String, String), HttpSecurityRejection> {
+    // The reader ends a request on CRLF CRLF: anything else is not a complete HTTP request, and
+    // the whole text is never treated as headers.
     let header_section = raw_request
         .split_once("\r\n\r\n")
         .map(|(h, _)| h)
-        .or_else(|| raw_request.split_once("\n\n").map(|(h, _)| h))
-        .unwrap_or(raw_request);
+        .ok_or(HttpSecurityRejection::MalformedRequest)?;
 
     let mut lines = header_section.lines();
     let request_line = lines
@@ -76,7 +82,7 @@ pub fn validate_loopback_http_request_with_method(
         .to_string();
 
     let expected_host = format!("127.0.0.1:{expected_port}");
-    let expected_origin = format!("http://127.0.0.1:{expected_port}");
+    let expected_origin = loopback_origin(expected_port);
 
     let mut host_header: Option<String> = None;
     let mut origin_header: Option<String> = None;
@@ -139,11 +145,7 @@ pub fn validate_loopback_http_request(
 }
 
 pub fn extract_json_body(raw_request: &str) -> &str {
-    if let Some(idx) = raw_request.find("\r\n\r\n") {
-        &raw_request[idx + 4..]
-    } else if let Some(idx) = raw_request.find("\n\n") {
-        &raw_request[idx + 2..]
-    } else {
-        ""
-    }
+    raw_request
+        .find("\r\n\r\n")
+        .map_or("", |idx| &raw_request[idx + 4..])
 }

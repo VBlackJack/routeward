@@ -654,17 +654,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let _ = proxy_for_tray.send_event(cmd);
             }),
         )));
+        // Always installed: both calls keep the latest state and publish it once the icon is
+        // registered, which can happen after startup (no taskbar yet, or the shell restarted).
+        let tray_for_bridge = Arc::clone(&tray);
+        bridge.set_tray_callback(Arc::new(move |snapshot| {
+            tray_for_bridge.lock().sync_status(snapshot);
+        }));
+        let tray_for_alerts = Arc::clone(&tray);
+        bridge.set_tray_alert_callback(Arc::new(move |balloon| {
+            tray_for_alerts.lock().show_alert(balloon);
+        }));
         let ready = tray.lock().is_ready();
-        if ready {
-            let tray_for_bridge = Arc::clone(&tray);
-            bridge.set_tray_callback(Arc::new(move |snapshot| {
-                tray_for_bridge.lock().sync_status(snapshot);
-            }));
-            let tray_for_alerts = Arc::clone(&tray);
-            bridge.set_tray_alert_callback(Arc::new(move |balloon| {
-                tray_for_alerts.lock().show_alert(balloon);
-            }));
-        }
         (tray, ready)
     };
     #[cfg(not(target_os = "windows"))]
@@ -803,12 +803,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // The single-instance guard lives as long as the event loop.
         #[cfg(target_os = "windows")]
         let _ = &single_instance;
+        // Read live: the icon can appear after startup and vanish with the shell.
+        #[cfg(target_os = "windows")]
+        let tray_is_ready = || tray_handle.lock().is_ready();
+        #[cfg(not(target_os = "windows"))]
+        let tray_is_ready = || false;
         match event {
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                if tray_ready {
+                if tray_is_ready() {
                     window.set_visible(false);
                     bridge_for_loop.notify_close_to_tray_once();
                 } else {
@@ -823,7 +828,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     window.set_maximized(!window.is_maximized());
                 }
                 DesktopWindowCommand::Close => {
-                    if tray_ready {
+                    if tray_is_ready() {
                         window.set_visible(false);
                         bridge_for_loop.notify_close_to_tray_once();
                     } else {
