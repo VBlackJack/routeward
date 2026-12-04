@@ -115,7 +115,7 @@ function Copy-RouteWardBundle {
         if (Test-Path -LiteralPath $windivertSource) {
             $windivertDest = Join-Path $destFull 'third_party\windivert\bin'
             New-Item -ItemType Directory -Path $windivertDest -Force | Out-Null
-            Copy-Item -Path (Join-Path $windivertSource '*') -Destination $windivertDest -Recurse -Force
+            Get-ChildItem -LiteralPath $windivertSource -Force | Copy-Item -Destination $windivertDest -Recurse -Force
         }
         # The first windivertDllPaths entry is a WinDivert.dll sitting next to routeward.exe:
         # copy that root-level pair too (the driver is loaded from the same directory), with its license texts.

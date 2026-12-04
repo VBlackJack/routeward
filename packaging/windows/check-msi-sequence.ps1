@@ -41,6 +41,7 @@ param(
     [string]$MsiPath
 )
 
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $CaptureAction = 'CaptureOldProtectionStatus'

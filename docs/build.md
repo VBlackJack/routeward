@@ -9,8 +9,8 @@
   - **Windows Target Requirement**: On Windows, use the MSVC toolchain (`x86_64-pc-windows-msvc`). If your host default toolchain is `gnu`, either set MSVC as default (`rustup default stable-x86_64-pc-windows-msvc`) or invoke Cargo with `cargo +stable-x86_64-pc-windows-msvc`.
 - **Node.js**: Node.js `22.12+` (required by `ui/package.json` and Vite 8) and `npm` (required to build the `ui/dist` frontend bundle embedded by `routeward-desktop`).
 - **Platform Dependencies**:
-  - **Windows**: Microsoft Edge WebView2 Runtime (pre-installed on Windows 10/11) and Windows SDK / MSVC C++ build tools.
-  - **Linux**: `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, and `pkg-config`.
+  - **Windows**: Microsoft Edge WebView2 Runtime (pre-installed on Windows 10/11; the evergreen runtime, kept up to date by Windows) and Windows SDK / MSVC C++ build tools.
+  - **Linux**: `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, and `pkg-config`. The desktop window needs WebKitGTK 2.40 or newer at runtime, because the UI uses the CSS `color-mix()` function.
 
 ## Step 1: Build the Frontend Bundle
 

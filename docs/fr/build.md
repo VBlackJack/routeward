@@ -9,8 +9,8 @@
   - **Cible Windows MSVC** : Sous Windows, utiliser la cible MSVC (`x86_64-pc-windows-msvc`). Si la toolchain par défaut du poste est `gnu`, définir MSVC par défaut (`rustup default stable-x86_64-pc-windows-msvc`) ou appeler Cargo avec `cargo +stable-x86_64-pc-windows-msvc`.
 - **Node.js** : Node.js `22.12+` (requis par `ui/package.json` et Vite 8) et `npm` (requis pour compiler le bundle `ui/dist` embarqué par `routeward-desktop`).
 - **Dépendances système** :
-  - **Windows** : Microsoft Edge WebView2 Runtime (inclus dans Windows 10/11) et outils de compilation C++ MSVC / Windows SDK.
-  - **Linux** : `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev` et `pkg-config`.
+  - **Windows** : Microsoft Edge WebView2 Runtime (inclus dans Windows 10/11 ; runtime evergreen, maintenu à jour par Windows) et outils de compilation C++ MSVC / Windows SDK.
+  - **Linux** : `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev` et `pkg-config`. La fenêtre du bureau exige WebKitGTK 2.40 ou plus récent à l'exécution, car l'interface utilise la fonction CSS `color-mix()`.
 
 ## Étape 1 : Compiler le Bundle Frontend
 
