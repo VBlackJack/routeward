@@ -312,17 +312,95 @@ impl RouteWardController {
     }
 
     /// Binds a TCP listener synchronously (so a failure is reported before anything is spawned).
-    fn bind_tcp_listener_now(addr: &str) -> std::io::Result<TcpListener> {
+    pub(super) fn bind_tcp_listener_now(addr: &str) -> std::io::Result<TcpListener> {
         let std_listener = std::net::TcpListener::bind(addr)?;
         std_listener.set_nonblocking(true)?;
         TcpListener::from_std(std_listener)
     }
 
     /// Binds a UDP socket synchronously (so a failure is reported before anything is spawned).
-    fn bind_udp_socket_now(addr: &str) -> std::io::Result<UdpSocket> {
+    ///
+    /// On Windows the socket is created through the raw Winsock API so `SO_EXCLUSIVEADDRUSE` is set
+    /// before `bind`: no other local process can then bind the same UDP port and receive the
+    /// redirected queries. Elsewhere the standard library binding is used (it never sets
+    /// `SO_REUSEADDR` on UDP sockets).
+    pub(super) fn bind_udp_socket_now(addr: &str) -> std::io::Result<UdpSocket> {
+        #[cfg(windows)]
+        {
+            if let Ok(SocketAddr::V4(v4)) = addr.parse::<SocketAddr>() {
+                return Self::bind_udp_v4_exclusive(v4);
+            }
+        }
         let std_socket = std::net::UdpSocket::bind(addr)?;
         std_socket.set_nonblocking(true)?;
         UdpSocket::from_std(std_socket)
+    }
+
+    /// Binds an IPv4 UDP socket with `SO_EXCLUSIVEADDRUSE` set before `bind` (Windows only).
+    #[cfg(windows)]
+    pub(super) fn bind_udp_v4_exclusive(
+        addr: std::net::SocketAddrV4,
+    ) -> std::io::Result<UdpSocket> {
+        use std::os::windows::io::{AsRawSocket, FromRawSocket};
+        use windows_sys::Win32::Networking::WinSock::{
+            bind, socket, AF_INET, INVALID_SOCKET, IN_ADDR, IN_ADDR_0, IPPROTO_UDP, SOCKADDR,
+            SOCKADDR_IN, SOCKET_ERROR, SOCK_DGRAM,
+        };
+        // Trigger Rust std Winsock initialization before raw socket() calls.
+        let _ = tokio::net::TcpSocket::new_v4();
+        let raw = unsafe { socket(AF_INET as i32, SOCK_DGRAM, IPPROTO_UDP) };
+        if raw == INVALID_SOCKET {
+            return Err(std::io::Error::last_os_error());
+        }
+        let std_sock = unsafe { std::net::UdpSocket::from_raw_socket(raw as _) };
+        let raw_handle = std_sock.as_raw_socket() as _;
+        Self::set_exclusive_addr_use(raw_handle)?;
+        let sockaddr = SOCKADDR_IN {
+            sin_family: AF_INET,
+            sin_port: addr.port().to_be(),
+            sin_addr: IN_ADDR {
+                S_un: IN_ADDR_0 {
+                    S_addr: u32::from_ne_bytes(addr.ip().octets()),
+                },
+            },
+            sin_zero: [0; 8],
+        };
+        let rc = unsafe {
+            bind(
+                raw_handle,
+                &sockaddr as *const SOCKADDR_IN as *const SOCKADDR,
+                std::mem::size_of::<SOCKADDR_IN>() as i32,
+            )
+        };
+        if rc == SOCKET_ERROR {
+            return Err(std::io::Error::last_os_error());
+        }
+        std_sock.set_nonblocking(true)?;
+        UdpSocket::from_std(std_sock)
+    }
+
+    /// Sets `SO_EXCLUSIVEADDRUSE` on a raw Winsock socket (must run before `bind`).
+    #[cfg(windows)]
+    fn set_exclusive_addr_use(
+        raw_handle: windows_sys::Win32::Networking::WinSock::SOCKET,
+    ) -> std::io::Result<()> {
+        use windows_sys::Win32::Networking::WinSock::{
+            setsockopt, SOCKET_ERROR, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+        };
+        let on: i32 = 1;
+        let rc = unsafe {
+            setsockopt(
+                raw_handle,
+                SOL_SOCKET,
+                SO_EXCLUSIVEADDRUSE,
+                &on as *const i32 as *const u8,
+                std::mem::size_of::<i32>() as i32,
+            )
+        };
+        if rc == SOCKET_ERROR {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
     }
 
     /// Logs a listener bind failure at error level and converts it into the startup error.
@@ -898,6 +976,9 @@ impl RouteWardController {
 
     pub(super) fn bind_tcp_v6_only(ip: Ipv6Addr, port: u16) -> std::io::Result<TcpListener> {
         let sock = tokio::net::TcpSocket::new_v6()?;
+        // Windows: SO_REUSEADDR would let another local process share the port; the default
+        // exclusive-per-user semantics apply instead. Elsewhere it only eases quick restarts.
+        #[cfg(not(windows))]
         sock.set_reuseaddr(true)?;
         Self::set_ipv6_only_tcp(&sock)?;
         sock.bind(SocketAddr::V6(SocketAddrV6::new(ip, port, 0, 0)))?;
@@ -915,14 +996,9 @@ impl RouteWardController {
             }
             let std_sock = unsafe { std::net::UdpSocket::from_raw_fd(fd) };
             let on: libc::c_int = 1;
+            // No SO_REUSEADDR on UDP: it would let an unprivileged local user bind the same
+            // port and receive redirected DNS datagrams.
             unsafe {
-                let _ = libc::setsockopt(
-                    fd,
-                    libc::SOL_SOCKET,
-                    libc::SO_REUSEADDR,
-                    &on as *const libc::c_int as *const libc::c_void,
-                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-                );
                 if libc::setsockopt(
                     fd,
                     libc::IPPROTO_IPV6,
@@ -960,7 +1036,7 @@ impl RouteWardController {
             use windows_sys::Win32::Networking::WinSock::{
                 bind, setsockopt, socket, AF_INET6, IN6_ADDR, IN6_ADDR_0, INVALID_SOCKET,
                 IPPROTO_IPV6, IPPROTO_UDP, IPV6_V6ONLY, SOCKADDR, SOCKADDR_IN6, SOCKADDR_IN6_0,
-                SOCKET_ERROR, SOCK_DGRAM, SOL_SOCKET, SO_REUSEADDR,
+                SOCKET_ERROR, SOCK_DGRAM,
             };
             // Trigger Rust std Winsock initialization before raw socket() calls.
             let _ = tokio::net::TcpSocket::new_v6();
@@ -971,14 +1047,8 @@ impl RouteWardController {
             let std_sock = unsafe { std::net::UdpSocket::from_raw_socket(raw as _) };
             let on: i32 = 1;
             let raw_handle = std_sock.as_raw_socket() as _;
+            Self::set_exclusive_addr_use(raw_handle)?;
             unsafe {
-                let _ = setsockopt(
-                    raw_handle,
-                    SOL_SOCKET,
-                    SO_REUSEADDR,
-                    &on as *const i32 as *const u8,
-                    std::mem::size_of::<i32>() as i32,
-                );
                 let rc = setsockopt(
                     raw_handle,
                     IPPROTO_IPV6,

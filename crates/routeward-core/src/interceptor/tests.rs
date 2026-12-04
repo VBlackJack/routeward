@@ -2156,3 +2156,100 @@ fn named_profiles_save_list_switch_and_delete() {
 
     let _ = std::fs::remove_dir_all(&temp_root);
 }
+
+#[tokio::test]
+async fn v4_and_v6_listeners_share_a_port_through_the_exclusive_bind_helpers() {
+    if std::net::TcpListener::bind("[::1]:0").is_err() {
+        return;
+    }
+    let v4_tcp = RouteWardController::bind_tcp_listener_now("127.0.0.1:0").expect("v4 tcp bind");
+    let tcp_port = v4_tcp.local_addr().expect("v4 tcp addr").port();
+    let v6_tcp = RouteWardController::bind_tcp_v6_only(Ipv6Addr::LOCALHOST, tcp_port)
+        .expect("v6 tcp bind next to the v4 listener");
+    assert_eq!(v6_tcp.local_addr().expect("v6 tcp addr").port(), tcp_port);
+
+    let v4_udp = RouteWardController::bind_udp_socket_now("127.0.0.1:0").expect("v4 udp bind");
+    let udp_port = v4_udp.local_addr().expect("v4 udp addr").port();
+    let v6_udp = RouteWardController::bind_udp_v6_only(Ipv6Addr::LOCALHOST, udp_port)
+        .expect("v6 udp bind next to the v4 socket");
+    assert_eq!(v6_udp.local_addr().expect("v6 udp addr").port(), udp_port);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_udp_listeners_refuse_a_second_local_binder() {
+    let v4_udp = RouteWardController::bind_udp_socket_now("127.0.0.1:0").expect("v4 udp bind");
+    let v4_port = v4_udp.local_addr().expect("v4 udp addr").port();
+    assert!(
+        std::net::UdpSocket::bind(("127.0.0.1", v4_port)).is_err(),
+        "a second local process must not be able to bind the daemon IPv4 UDP port"
+    );
+
+    if std::net::UdpSocket::bind("[::1]:0").is_err() {
+        return;
+    }
+    let v6_udp = RouteWardController::bind_udp_v6_only(Ipv6Addr::LOCALHOST, 0).expect("v6 bind");
+    let v6_port = v6_udp.local_addr().expect("v6 udp addr").port();
+    assert!(
+        std::net::UdpSocket::bind(("::1", v6_port)).is_err(),
+        "a second local process must not be able to bind the daemon IPv6 UDP port"
+    );
+}
+
+/// Picks a port that is currently free for both TCP and UDP on the IPv4 loopback.
+fn allocate_free_tcp_udp_port() -> u16 {
+    loop {
+        let tcp = std::net::TcpListener::bind("127.0.0.1:0").expect("bind tcp probe");
+        let port = tcp.local_addr().expect("tcp probe addr").port();
+        if std::net::UdpSocket::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn engine_restarts_immediately_on_the_same_fixed_ports_after_an_accepted_relay_connection() {
+    let mut constants = SystemConstants::load_embedded().expect("SystemConstants");
+    let relay_port = allocate_free_tcp_udp_port();
+    let mut transparent_port = allocate_free_tcp_udp_port();
+    while transparent_port == relay_port {
+        transparent_port = allocate_free_tcp_udp_port();
+    }
+    let mut dns_port = allocate_free_tcp_udp_port();
+    while dns_port == relay_port || dns_port == transparent_port {
+        dns_port = allocate_free_tcp_udp_port();
+    }
+    let mut inspect_port = allocate_free_tcp_udp_port();
+    while [relay_port, transparent_port, dns_port].contains(&inspect_port) {
+        inspect_port = allocate_free_tcp_udp_port();
+    }
+    constants.network.default_relay_tcp_port = relay_port;
+    constants.network.default_transparent_tcp_port = transparent_port;
+    constants.network.default_dns_listen_port = dns_port;
+    constants.network.default_local_name_inspect_port = inspect_port;
+    let mut profile = ProfileConfig::load_embedded_default().expect("ProfileConfig");
+    profile.enable_logging = false;
+
+    let controller = RouteWardController::new(constants.clone(), profile, "en");
+    controller.start_engine().expect("first engine start");
+
+    // Complete a SOCKS5 greeting so the daemon has accepted and served a relay connection.
+    let mut client = TcpStream::connect(("127.0.0.1", relay_port))
+        .await
+        .expect("connect to relay");
+    client
+        .write_all(&[0x05, 0x01, 0x00])
+        .await
+        .expect("greeting");
+    let mut reply = [0u8; 2];
+    client.read_exact(&mut reply).await.expect("greeting reply");
+    assert_eq!(reply, [0x05, 0x00]);
+    drop(client);
+
+    controller.stop_engine();
+    assert!(!controller.is_running());
+    controller
+        .start_engine()
+        .expect("restart on the same fixed ports must not hit an address-in-use error");
+    controller.stop_engine();
+}

@@ -47,7 +47,47 @@ const MAX_PEEK_BYTES: usize = 16384;
 /// Shortest peek timeout accepted from the configuration, in milliseconds.
 const MIN_PEEK_TIMEOUT_MS: u64 = 10;
 
+/// Decides whether the first datagram of a SOCKS5 UDP association may pin the association.
+///
+/// `tcp_pid` is the process owning the TCP control connection and `sender_pid` the process owning
+/// the datagram's source port; `None` means the platform could not attribute it, in which case the
+/// first sender is accepted (fallback). A non-zero `declared_port` (DST.PORT of the ASSOCIATE
+/// request) must match the sender's source port.
+fn udp_associate_sender_allowed(
+    tcp_pid: Option<u32>,
+    sender_pid: Option<u32>,
+    declared_port: u16,
+    sender_port: u16,
+) -> bool {
+    if declared_port != 0 && declared_port != sender_port {
+        return false;
+    }
+    match (tcp_pid, sender_pid) {
+        (Some(tcp), Some(sender)) => tcp == sender,
+        _ => true,
+    }
+}
+
 impl RouteWardController {
+    /// Aborts a relayed client connection with an RST, then removes its NAT session after the
+    /// grace period. The client socket is reset (zero linger) and dropped first, so the app sees
+    /// the failure; the NAT session stays during the grace so the client's late ACK/FIN/RST and
+    /// any trailing data are still reflected to the relay instead of leaking to the real
+    /// destination as an unmatched, non-SYN packet.
+    fn abort_client_then_remove_session(&self, client: TcpStream, peer_ip: IpAddr, peer_port: u16) {
+        if let Err(err) = client.set_zero_linger() {
+            self.telemetry.push_log(
+                LogLevel::Debug,
+                COMPONENT_TRANSPARENT,
+                format!(
+                    "Could not set zero linger before aborting client {peer_ip}:{peer_port}: {err}"
+                ),
+            );
+        }
+        drop(client);
+        self.remove_relay_session_after_grace(peer_ip, peer_port);
+    }
+
     /// Removes the NAT session of a finished relay peer after `sessionCloseGraceMs`, so the final
     /// FIN/RST and the client's trailing ACK/FIN are still reflected by the interceptor.
     pub(super) fn remove_relay_session_after_grace(&self, peer_ip: IpAddr, peer_port: u16) {
@@ -135,6 +175,9 @@ impl RouteWardController {
 
             let mut tcp_probe = [0u8; 1];
             let mut udp_buf = vec![0u8; 65535];
+            // The association is locked to the first authorised sender address; any other source
+            // is dropped so a blocked local app cannot ride another app's association.
+            let mut locked_peer: Option<SocketAddr> = None;
             while self.is_running() {
                 tokio::select! {
                     read_res = client.read(&mut tcp_probe) => {
@@ -147,6 +190,44 @@ impl RouteWardController {
                         let Ok((n, udp_peer)) = recv_res else {
                             break;
                         };
+                        match locked_peer {
+                            Some(locked) if locked != udp_peer => {
+                                self.telemetry.push_log(
+                                    LogLevel::Debug,
+                                    COMPONENT_ENGINE,
+                                    format!(
+                                        "Dropped SOCKS5 UDP datagram from {udp_peer}: association is locked to {locked}"
+                                    ),
+                                );
+                                continue;
+                            }
+                            Some(_) => {}
+                            None => {
+                                let sender_pid = self
+                                    .process_resolver
+                                    .resolve_by_local_udp_port_async(udp_peer.port())
+                                    .await;
+                                let sender_pid = (!sender_pid.is_unattributed())
+                                    .then_some(sender_pid.pid);
+                                let tcp_pid = (!proc_id.is_unattributed()).then_some(proc_id.pid);
+                                if !udp_associate_sender_allowed(
+                                    tcp_pid,
+                                    sender_pid,
+                                    target_port,
+                                    udp_peer.port(),
+                                ) {
+                                    self.telemetry.push_log(
+                                        LogLevel::Debug,
+                                        COMPONENT_ENGINE,
+                                        format!(
+                                            "Dropped first SOCKS5 UDP datagram from {udp_peer}: sender does not match the association owner"
+                                        ),
+                                    );
+                                    continue;
+                                }
+                                locked_peer = Some(udp_peer);
+                            }
+                        }
                         let Ok((target, payload)) = decode_socks5_udp_datagram(&udp_buf[..n], proto) else {
                             continue;
                         };
@@ -587,9 +668,11 @@ impl RouteWardController {
                     message,
                     TrackedConnection::blocked(record),
                 );
-                let _ = client.shutdown().await;
-                self.nat_table
-                    .remove_session_by_relay_peer(session.orig_dst_ip, session.client_port);
+                self.abort_client_then_remove_session(
+                    client,
+                    session.orig_dst_ip,
+                    session.client_port,
+                );
                 return Ok(());
             }
 
@@ -652,9 +735,11 @@ impl RouteWardController {
                             message,
                             TrackedConnection::blocked(record),
                         );
-                        let _ = client.shutdown().await;
-                        self.nat_table
-                            .remove_session_by_relay_peer(session.orig_dst_ip, session.client_port);
+                        self.abort_client_then_remove_session(
+                            client,
+                            session.orig_dst_ip,
+                            session.client_port,
+                        );
                         return Err(err);
                     } else if is_proxied_rule {
                         self.telemetry.push_log(
@@ -680,8 +765,8 @@ impl RouteWardController {
                         {
                             Ok(direct_stream) => (direct_stream, RuleAction::Direct),
                             Err(direct_err) => {
-                                let _ = client.shutdown().await;
-                                self.nat_table.remove_session_by_relay_peer(
+                                self.abort_client_then_remove_session(
+                                    client,
                                     session.orig_dst_ip,
                                     session.client_port,
                                 );
@@ -702,9 +787,11 @@ impl RouteWardController {
                                 err
                             ),
                         );
-                        let _ = client.shutdown().await;
-                        self.nat_table
-                            .remove_session_by_relay_peer(session.orig_dst_ip, session.client_port);
+                        self.abort_client_then_remove_session(
+                            client,
+                            session.orig_dst_ip,
+                            session.client_port,
+                        );
                         return Err(err);
                     }
                 }
@@ -1290,6 +1377,152 @@ mod tests {
         );
         tokio::time::sleep(Duration::from_millis(600)).await;
         assert_eq!(controller.nat_table.session_count(), 0);
+    }
+
+    fn blocked_session_for(peer: SocketAddr) -> NatSessionEntry {
+        NatSessionEntry {
+            client_ip: peer.ip(),
+            client_port: peer.port(),
+            orig_dst_ip: peer.ip(),
+            orig_dst_port: 40_000,
+            pid: 1,
+            process_name: "a.exe".to_string(),
+            process_path: "a.exe".to_string(),
+            resolution_source: PidResolutionSource::SocketLayer,
+            action: RuleAction::Block,
+            matched_rule_name: "block-all".to_string(),
+            created_at: Instant::now(),
+        }
+    }
+
+    #[tokio::test]
+    async fn blocked_transparent_client_is_reset_and_session_outlives_the_error_path() {
+        use tokio::io::AsyncReadExt;
+        use tokio::net::TcpListener;
+
+        let controller = test_controller(200);
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().unwrap();
+        let mut app = TcpStream::connect(addr).await.expect("connect");
+        let (server_side, peer) = listener.accept().await.expect("accept");
+        controller
+            .nat_table
+            .insert_session(blocked_session_for(peer));
+        assert_eq!(controller.nat_table.session_count(), 1);
+
+        controller
+            .handle_transparent_tcp_client(server_side, peer)
+            .await
+            .expect("blocked client is handled");
+
+        let mut buf = [0u8; 8];
+        let err = app
+            .read(&mut buf)
+            .await
+            .expect_err("the blocked client must be aborted, not closed gracefully");
+        assert_eq!(err.kind(), std::io::ErrorKind::ConnectionReset);
+        assert_eq!(
+            controller.nat_table.session_count(),
+            1,
+            "the NAT session must survive the error path until the grace period ends"
+        );
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert_eq!(controller.nat_table.session_count(), 0);
+    }
+
+    #[test]
+    fn udp_associate_sender_check_requires_matching_pid_and_declared_port() {
+        assert!(udp_associate_sender_allowed(Some(10), Some(10), 0, 5000));
+        assert!(!udp_associate_sender_allowed(Some(10), Some(11), 0, 5000));
+        assert!(udp_associate_sender_allowed(Some(10), Some(10), 5000, 5000));
+        assert!(!udp_associate_sender_allowed(
+            Some(10),
+            Some(10),
+            5001,
+            5000
+        ));
+        // PID attribution unavailable: fall back to locking onto the first sender.
+        assert!(udp_associate_sender_allowed(None, Some(11), 0, 5000));
+        assert!(udp_associate_sender_allowed(Some(10), None, 0, 5000));
+        assert!(!udp_associate_sender_allowed(None, None, 5001, 5000));
+    }
+
+    #[tokio::test]
+    async fn socks5_udp_association_is_locked_to_the_first_sender() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let controller = test_controller(200);
+        let echo = UdpSocket::bind("127.0.0.1:0").await.expect("echo bind");
+        let echo_addr = echo.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 2048];
+            while let Ok((n, peer)) = echo.recv_from(&mut buf).await {
+                let _ = echo.send_to(&buf[..n], peer).await;
+            }
+        });
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind relay");
+        let relay_addr = listener.local_addr().unwrap();
+        controller
+            .running
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let ctrl = controller.clone();
+        tokio::spawn(async move {
+            let (sock, peer) = listener.accept().await.expect("accept");
+            let _ = ctrl.handle_local_socks5_client(sock, peer.port()).await;
+        });
+
+        let mut tcp = TcpStream::connect(relay_addr).await.expect("connect");
+        tcp.write_all(&[0x05, 0x01, 0x00]).await.unwrap();
+        let mut greeting = [0u8; 2];
+        tcp.read_exact(&mut greeting).await.unwrap();
+        // UDP ASSOCIATE with an unspecified destination (0.0.0.0:0).
+        tcp.write_all(&[0x05, 0x03, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+            .await
+            .unwrap();
+        let mut reply = [0u8; 10];
+        tcp.read_exact(&mut reply).await.unwrap();
+        let relay_udp = SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::new(reply[4], reply[5], reply[6], reply[7])),
+            u16::from_be_bytes([reply[8], reply[9]]),
+        );
+
+        let target =
+            crate::proxy::udp::Socks5UdpTarget::Ipv4(Ipv4Addr::LOCALHOST, echo_addr.port());
+        let proto = controller.constants.protocols.clone();
+        let datagram = crate::proxy::udp::encode_socks5_udp_datagram(&target, b"ping", &proto)
+            .expect("encode");
+
+        let first = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        first.send_to(&datagram, relay_udp).await.unwrap();
+        let mut buf = [0u8; 2048];
+        let (n, _) = tokio::time::timeout(Duration::from_secs(3), first.recv_from(&mut buf))
+            .await
+            .expect("first sender must get a reply")
+            .unwrap();
+        let (_, payload) =
+            crate::proxy::udp::decode_socks5_udp_datagram(&buf[..n], &proto).expect("decode");
+        assert_eq!(payload, b"ping");
+
+        let second = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        second.send_to(&datagram, relay_udp).await.unwrap();
+        let outcome =
+            tokio::time::timeout(Duration::from_millis(700), second.recv_from(&mut buf)).await;
+        assert!(
+            outcome.is_err(),
+            "a datagram from a second source address must be dropped"
+        );
+
+        // The first sender keeps working after the intruder was dropped.
+        first.send_to(&datagram, relay_udp).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), first.recv_from(&mut buf))
+            .await
+            .expect("locked sender keeps its association")
+            .unwrap();
+        controller
+            .running
+            .store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
     #[test]
