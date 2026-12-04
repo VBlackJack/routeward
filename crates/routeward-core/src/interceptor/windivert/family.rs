@@ -35,6 +35,10 @@ use std::ops::Range;
 
 /// Packet metadata that names the two endpoints of a flow.
 pub(super) trait FlowMeta: Copy {
+    /// `true` for the IPv6 family. The worker branches on it where the two families differ on
+    /// purpose (log text, ordering, Fake-IP support).
+    const IS_IPV6: bool;
+
     /// `(source, destination)` socket addresses of the packet.
     fn endpoints(&self) -> (SocketAddr, SocketAddr);
 }
@@ -73,6 +77,8 @@ pub(super) trait UdpFlowMeta: FlowMeta {
 }
 
 impl FlowMeta for Ipv4TcpPacketMeta {
+    const IS_IPV6: bool = false;
+
     fn endpoints(&self) -> (SocketAddr, SocketAddr) {
         (
             SocketAddr::new(IpAddr::V4(self.src_ip), self.src_port),
@@ -82,6 +88,8 @@ impl FlowMeta for Ipv4TcpPacketMeta {
 }
 
 impl FlowMeta for Ipv4UdpPacketMeta {
+    const IS_IPV6: bool = false;
+
     fn endpoints(&self) -> (SocketAddr, SocketAddr) {
         (
             SocketAddr::new(IpAddr::V4(self.src_ip), self.src_port),
@@ -91,6 +99,8 @@ impl FlowMeta for Ipv4UdpPacketMeta {
 }
 
 impl FlowMeta for Ipv6TransportPacketMeta {
+    const IS_IPV6: bool = true;
+
     fn endpoints(&self) -> (SocketAddr, SocketAddr) {
         (
             SocketAddr::new(IpAddr::V6(self.src_ip), self.src_port),
@@ -346,6 +356,13 @@ mod tests {
         let (src, dst) = v6_tcp_meta(TCP_FLAG_SYN_BIT).endpoints();
         assert_eq!(src, SocketAddr::new(IpAddr::V6(v6_src()), SRC_PORT));
         assert_eq!(dst, SocketAddr::new(IpAddr::V6(v6_dst()), DST_PORT));
+    }
+
+    #[test]
+    fn is_ipv6_follows_the_family() {
+        const { assert!(!<Ipv4TcpPacketMeta as FlowMeta>::IS_IPV6) };
+        const { assert!(!<Ipv4UdpPacketMeta as FlowMeta>::IS_IPV6) };
+        const { assert!(<Ipv6TransportPacketMeta as FlowMeta>::IS_IPV6) };
     }
 
     #[test]
