@@ -45,6 +45,12 @@ const HTTP_READ_TIMEOUT_MS: u64 = 2000;
 /// Total time a client has to deliver the whole request (headers and body). A slow-drip client
 /// that stays under the per-read timeout is still cut off when this elapses.
 pub const HTTP_REQUEST_TOTAL_DEADLINE_MS: u64 = 5000;
+/// Longest time spent draining unread request bytes after a refusal was sent. Closing a socket
+/// that still holds unread data makes Windows send a RST, which can discard the response before
+/// the client reads it, so the server lingers briefly (standard HTTP "lingering close").
+const HTTP_LINGERING_CLOSE_MS: u64 = 500;
+/// Most bytes discarded while lingering. Bounds the work done for a client that keeps sending.
+const HTTP_LINGERING_CLOSE_MAX_BYTES: usize = 64 * 1024;
 /// HTTP status used when the total request deadline elapses.
 const REQUEST_TIMEOUT_STATUS: u16 = 408;
 /// HTTP status used when the request exceeds the header or body size cap.
@@ -1257,6 +1263,28 @@ async fn write_simple_json_response(stream: &mut TcpStream, status_line: &str, b
     let _ = stream.write_all(body).await;
     let _ = stream.flush().await;
     let _ = stream.shutdown().await;
+    drain_before_close(stream).await;
+}
+
+/// Reads and discards incoming bytes until EOF, a read error, the lingering time bound or the
+/// byte cap, whichever comes first. Called after the response was written and the write side was
+/// shut down, so the final close finds an empty receive buffer and sends FIN instead of RST.
+async fn drain_before_close<S: AsyncReadExt + Unpin>(stream: &mut S) {
+    let drain = async {
+        let mut sink = [0u8; 4096];
+        let mut total = 0usize;
+        while total < HTTP_LINGERING_CLOSE_MAX_BYTES {
+            match stream.read(&mut sink).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => total += n,
+            }
+        }
+    };
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_millis(HTTP_LINGERING_CLOSE_MS),
+        drain,
+    )
+    .await;
 }
 
 pub async fn serve_loopback_http_connection<FStatic>(
@@ -1448,6 +1476,59 @@ mod tests {
         assert!(
             elapsed < std::time::Duration::from_millis(TOTAL_MS * 3),
             "the read must stop near the deadline, took {elapsed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn drain_before_close_returns_promptly_on_eof() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let started = std::time::Instant::now();
+            drain_before_close(&mut stream).await;
+            started.elapsed()
+        });
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        client.write_all(b"leftover").await.unwrap();
+        client.shutdown().await.unwrap();
+        let elapsed = server.await.unwrap();
+        assert!(
+            elapsed < std::time::Duration::from_millis(HTTP_LINGERING_CLOSE_MS),
+            "EOF must end the drain before the time bound, took {elapsed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn drain_before_close_is_bounded_against_a_client_that_keeps_sending() {
+        const SEND_INTERVAL_MS: u64 = 20;
+        const SLACK_MS: u64 = 1500;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let started = std::time::Instant::now();
+            drain_before_close(&mut stream).await;
+            started.elapsed()
+        });
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let chunk = [b'x'; 16];
+        let sender = tokio::spawn(async move {
+            // Never finishes on its own: only the server-side bound can end the drain.
+            while client.write_all(&chunk).await.is_ok() {
+                tokio::time::sleep(std::time::Duration::from_millis(SEND_INTERVAL_MS)).await;
+            }
+        });
+        let elapsed = server.await.unwrap();
+        sender.abort();
+        assert!(
+            elapsed >= std::time::Duration::from_millis(HTTP_LINGERING_CLOSE_MS / 2),
+            "the drain should linger while the client keeps sending, took {elapsed:?}"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(HTTP_LINGERING_CLOSE_MS + SLACK_MS),
+            "the drain must stop at its bound, took {elapsed:?}"
         );
     }
 
