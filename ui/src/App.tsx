@@ -44,7 +44,6 @@ import {
   UI_CONFIG
 } from './config/constants';
 import {
-  generateClientId,
   HttpResponseError,
   routewardClient
 } from './services/ipc';
@@ -57,8 +56,7 @@ import {
   ProfileSummary,
   ProxyChain,
   QueryLogsRequest,
-  RoutingRule,
-  ToastNotification
+  RoutingRule
 } from './types/routeward';
 import {
   applyProxyRemovalToRule,
@@ -134,6 +132,7 @@ import { LogsJump } from './services/logQuery';
 import { canStartDaemonFromUi } from './services/platform';
 import { safeStorageGet, safeStorageSet } from './services/storage';
 import { useBlockedSummary } from './services/useBlockedSummary';
+import { useToasts } from './services/useToasts';
 import {
   useRouteWardBlockedCount,
   useRouteWardDiagnostics,
@@ -210,7 +209,6 @@ export const App: React.FC = () => {
   const prevPausedUntilRef = useRef<number | null>(null);
   const [draggingFile, setDraggingFile] = useState(false);
   const dragDepthRef = useRef(0);
-  const [toasts, setToasts] = useState<ToastNotification[]>([]);
   const wizardAutoCheckedRef = useRef(false);
 
   const handleSetExperienceMode = (mode: ExperienceMode) => {
@@ -247,70 +245,8 @@ export const App: React.FC = () => {
     }
   }, [diagnostics.daemonConnected]);
 
-  const dismissToast = useCallback((id: string) => {
-    setToasts((prev) => prev.filter((item) => item.id !== id));
-  }, []);
-
-  const pushToast = useCallback(
-    (
-      message: string,
-      severity: ToastNotification['severity'] = 'success',
-      action?: { label: string; onAction: () => void }
-    ) => {
-      const id = generateClientId('toast');
-      setToasts((prev) => [
-        ...prev,
-        {
-          id,
-          message,
-          severity,
-          actionLabel: action?.label,
-          onAction: action?.onAction
-        }
-      ]);
-    },
-    []
-  );
-
-  /** Builds the user-facing message of a failed call: translated errorKey, else detail, else fallback. */
-  const describeError = useCallback(
-    (err: unknown, fallbackKey: string): string => {
-      if (err instanceof HttpResponseError) {
-        if (err.errorKey && i18n.exists(err.errorKey)) {
-          return t(err.errorKey);
-        }
-      }
-      // Technical detail stays in the console; the person only sees a plain sentence.
-      console.warn('RouteWard request failed', err);
-      return t(fallbackKey);
-    },
-    [i18n, t]
-  );
-
-  const pushErrorToast = useCallback(
-    (err: unknown, fallbackKey: string = 'app.toast.error.generic') => {
-      pushToast(describeError(err, fallbackKey), 'error');
-    },
-    [describeError, pushToast]
-  );
-
-  /** Runs a mutation: the success callback fires only after it resolves, otherwise an error toast shows. */
-  const runMutation = useCallback(
-    <T,>(
-      operation: () => Promise<T>,
-      onSuccess?: (result: T) => void,
-      fallbackKey?: string
-    ): void => {
-      void operation()
-        .then((result) => {
-          onSuccess?.(result);
-        })
-        .catch((err: unknown) => {
-          pushErrorToast(err, fallbackKey);
-        });
-    },
-    [pushErrorToast]
-  );
+  const { toasts, dismissToast, pushToast, pushErrorToast, runMutation } =
+    useToasts({ t, i18n });
 
   useEffect(() => {
     const abortController = new AbortController();
