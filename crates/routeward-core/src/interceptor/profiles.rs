@@ -190,6 +190,7 @@ impl RouteWardController {
                 detail: format!("Invalid profile identifier \"{profile_id}\""),
             });
         }
+        let guard = self.profile_save_lock.lock();
         let active_id = self.profile.read().profile_id.clone();
         if slug == "default" || slug == active_id {
             return Err(RouteWardError::ConfigError {
@@ -209,6 +210,6 @@ impl RouteWardController {
                 ),
             })?;
         }
-        self.list_named_profiles()
+        self.list_named_profiles_locked(&guard)
     }
 }

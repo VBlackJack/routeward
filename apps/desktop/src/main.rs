@@ -161,8 +161,8 @@ fn apply_window_theme(window: &Window, appearance: WindowThemeAppearance) {
 const SESSION_END_SUBCLASS_ID: usize = 1;
 
 /// Window subclass procedure: when Windows confirms the session is ending (logoff or shutdown),
-/// applies the same keep or restore decision as a normal exit before the process is terminated. The event loop never sees
-/// `WM_ENDSESSION`, so the usual exit path is not reached in that case.
+/// applies the same keep or restore decision as a normal exit before the process is terminated.
+/// The event loop never sees `WM_ENDSESSION`, so the usual exit path is not reached in that case.
 #[cfg(target_os = "windows")]
 unsafe extern "system" fn session_end_subclass_proc(
     hwnd: windows_sys::Win32::Foundation::HWND,

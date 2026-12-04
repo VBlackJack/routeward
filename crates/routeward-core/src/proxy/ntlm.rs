@@ -14,10 +14,9 @@
  * limitations under the License.
  */
 
+use crate::config::security::SID_LOCAL_SYSTEM;
 use crate::config::ProxyCredentials;
-use crate::error::{
-    RouteWardError, RouteWardResult, ERR_KEY_AUTH_REJECTED, ERR_KEY_CREDENTIALS_REQUIRED,
-};
+use crate::error::{RouteWardError, RouteWardResult, ERR_KEY_AUTH_REJECTED};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 
@@ -45,12 +44,18 @@ impl SspiScheme {
     }
 }
 
+const SID_LOCAL_SERVICE: &str = "S-1-5-19";
+const SID_NETWORK_SERVICE: &str = "S-1-5-20";
+
 /// True when `sid` identifies a Windows service account whose implicit SSPI identity is the
 /// machine itself: LocalSystem (`S-1-5-18`), LocalService (`S-1-5-19`), NetworkService
 /// (`S-1-5-20`) or a per-service SID (`S-1-5-80-...`). Pure string check, usable on any OS.
 pub fn is_service_account_sid(sid: &str) -> bool {
     let sid = sid.trim().to_ascii_uppercase();
-    matches!(sid.as_str(), "S-1-5-18" | "S-1-5-19" | "S-1-5-20") || sid.starts_with("S-1-5-80-")
+    matches!(
+        sid.as_str(),
+        SID_LOCAL_SYSTEM | SID_LOCAL_SERVICE | SID_NETWORK_SERVICE
+    ) || sid.starts_with("S-1-5-80-")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,6 +128,7 @@ pub fn extract_challenge_token(challenges: &[String], scheme: SspiScheme) -> Opt
 #[cfg(windows)]
 mod win_impl {
     use super::*;
+    use crate::error::ERR_KEY_CREDENTIALS_REQUIRED;
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Foundation::{SEC_E_OK, SEC_I_CONTINUE_NEEDED};

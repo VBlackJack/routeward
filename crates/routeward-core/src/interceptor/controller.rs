@@ -166,6 +166,16 @@ fn normalized_sni(sni: Option<&str>) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// The server name actually presented in the TLS handshake: the normalized explicit SNI, else
+/// the normalized host, and none when TLS is off. Comparing this (not the raw field) keeps an
+/// absent SNI and an SNI equal to the host equivalent, while any real change still differs.
+fn effective_sni(node: &ProxyNode) -> Option<String> {
+    if !node.tls {
+        return None;
+    }
+    normalized_sni(node.sni.as_deref()).or_else(|| normalized_sni(Some(node.host.as_str())))
+}
+
 /// True when `incoming` still targets the same endpoint and identity as `existing`, so a stored
 /// password may be reused: same host (trimmed, case-insensitive), port, protocol, TLS flags, SNI
 /// and username (trimmed). Any change could redirect the credentials to a different server.
@@ -180,7 +190,7 @@ fn same_credential_endpoint(existing: &ProxyNode, incoming: &ProxyNode) -> bool 
         && existing.protocol == incoming.protocol
         && existing.tls == incoming.tls
         && existing.tls_skip_verify == incoming.tls_skip_verify
-        && normalized_sni(existing.sni.as_deref()) == normalized_sni(incoming.sni.as_deref())
+        && effective_sni(existing) == effective_sni(incoming)
         && username(existing) == username(incoming)
 }
 
@@ -3030,6 +3040,47 @@ mod tests {
         assert_relay_port_bindable(&constants).await;
     }
 
+    /// A SOCKS version the relay does not speak: the relay drops the connection on reading it.
+    const INVALID_SOCKS_VERSION: u8 = 0x04;
+
+    /// Restarting right after the relay itself closed an accepted connection must not hit an
+    /// address-in-use error: the closing side enters TIME_WAIT, which `SO_REUSEADDR` on Unix and
+    /// the exclusive bind on Windows must not turn into a bind failure.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn engine_restarts_on_the_same_fixed_ports_after_the_relay_closed_a_connection() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let constants = fixed_port_constants();
+        let relay_addr = format!(
+            "{}:{}",
+            constants.network.local_bind_host, constants.network.default_relay_tcp_port
+        );
+        let controller = RouteWardController::new(constants.clone(), test_profile(), "en");
+        start_engine_when_ports_release(&controller).await;
+
+        let mut client = tokio::net::TcpStream::connect(&relay_addr)
+            .await
+            .expect("connect to relay");
+        client
+            .write_all(&[INVALID_SOCKS_VERSION, 0x01])
+            .await
+            .expect("send the invalid greeting");
+        // EOF proves the relay side closed first (its socket is the one left in TIME_WAIT).
+        let mut rest = Vec::new();
+        tokio::time::timeout(ENGINE_SHUTDOWN_JOIN_TIMEOUT, client.read_to_end(&mut rest))
+            .await
+            .expect("relay must close the connection")
+            .expect("read until the relay closes");
+        assert!(rest.is_empty());
+        drop(client);
+
+        controller.stop_engine();
+        assert!(!controller.is_running());
+        start_engine_when_ports_release(&controller).await;
+        assert!(controller.is_running());
+        controller.stop_engine();
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_start_and_stop_never_leave_listeners_bound() {
         let constants = fixed_port_constants();
@@ -3302,10 +3353,6 @@ mod tests {
             ("tls", Box::new(|n| n.tls = true)),
             ("skip_verify", Box::new(|n| n.tls_skip_verify = true)),
             (
-                "sni",
-                Box::new(|n| n.sni = Some("other.example.net".into())),
-            ),
-            (
                 "username",
                 Box::new(|n| n.auth.as_mut().expect("auth").username = "bob".into()),
             ),
@@ -3323,6 +3370,38 @@ mod tests {
                 "{label}"
             );
         }
+    }
+
+    /// The SNI only matters when TLS is on, so these cases store a TLS node.
+    #[test]
+    fn upsert_proxy_drops_the_stored_password_when_the_effective_sni_changes() {
+        let mut stored = credentialed_node("p1");
+        stored.tls = true;
+        stored.sni = Some("proxy.example.com".to_string());
+        let controller = controller_with_stored_proxy(&stored);
+
+        let mut edit = passwordless_edit(&stored);
+        edit.sni = Some("other.example.net".to_string());
+        controller.upsert_proxy(edit);
+
+        assert_eq!(stored_password(&controller, "p1"), None);
+    }
+
+    #[test]
+    fn upsert_proxy_keeps_the_stored_password_when_sni_is_made_explicit_as_the_host() {
+        let mut stored = credentialed_node("p1");
+        stored.tls = true;
+        stored.sni = None;
+        let controller = controller_with_stored_proxy(&stored);
+
+        let mut edit = passwordless_edit(&stored);
+        edit.sni = Some(" PROXY.example.com ".to_string());
+        controller.upsert_proxy(edit);
+
+        assert_eq!(
+            stored_password(&controller, "p1").as_deref(),
+            Some("s3cret")
+        );
     }
 
     #[test]

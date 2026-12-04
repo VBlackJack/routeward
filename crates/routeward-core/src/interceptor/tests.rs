@@ -2288,11 +2288,90 @@ async fn v4_and_v6_listeners_share_a_port_through_the_exclusive_bind_helpers() {
     assert_eq!(v6_udp.local_addr().expect("v6 udp addr").port(), udp_port);
 }
 
+/// Reads back whether `SO_EXCLUSIVEADDRUSE` is set on a bound UDP socket. A same-account probe
+/// bind cannot tell an exclusive socket from a plain one on Windows (both refuse an exact-address
+/// rebind, and a wildcard bind succeeds either way), so the option is read from the socket.
+#[cfg(windows)]
+fn udp_socket_is_exclusive(socket: &UdpSocket) -> bool {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{
+        getsockopt, SOCKET_ERROR, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+    };
+    let mut value: i32 = 0;
+    let mut len = std::mem::size_of::<i32>() as i32;
+    let rc = unsafe {
+        getsockopt(
+            socket.as_raw_socket() as _,
+            SOL_SOCKET,
+            SO_EXCLUSIVEADDRUSE,
+            &mut value as *mut i32 as *mut u8,
+            &mut len,
+        )
+    };
+    assert_ne!(rc, SOCKET_ERROR, "SO_EXCLUSIVEADDRUSE must be readable");
+    value != 0
+}
+
+/// Tries to bind a second IPv4 UDP socket on `ip:port` with `SO_REUSEADDR` set before `bind`, the
+/// way a hostile local process would. Returns whether the bind succeeded.
+#[cfg(windows)]
+fn udp_bind_with_reuse_addr_succeeds(ip: Ipv4Addr, port: u16) -> bool {
+    use windows_sys::Win32::Networking::WinSock::{
+        bind, closesocket, setsockopt, socket, AF_INET, INVALID_SOCKET, IN_ADDR, IN_ADDR_0,
+        IPPROTO_UDP, SOCKADDR, SOCKADDR_IN, SOCKET_ERROR, SOCK_DGRAM, SOL_SOCKET, SO_REUSEADDR,
+    };
+    // Trigger Rust std Winsock initialization before raw socket() calls.
+    let _ = std::net::UdpSocket::bind("127.0.0.1:0");
+    let raw = unsafe { socket(AF_INET as i32, SOCK_DGRAM, IPPROTO_UDP) };
+    assert_ne!(raw, INVALID_SOCKET, "raw probe socket must be created");
+    let on: i32 = 1;
+    let rc = unsafe {
+        setsockopt(
+            raw,
+            SOL_SOCKET,
+            SO_REUSEADDR,
+            &on as *const i32 as *const u8,
+            std::mem::size_of::<i32>() as i32,
+        )
+    };
+    assert_ne!(
+        rc, SOCKET_ERROR,
+        "SO_REUSEADDR must be settable on the probe"
+    );
+    let sockaddr = SOCKADDR_IN {
+        sin_family: AF_INET,
+        sin_port: port.to_be(),
+        sin_addr: IN_ADDR {
+            S_un: IN_ADDR_0 {
+                S_addr: u32::from_ne_bytes(ip.octets()),
+            },
+        },
+        sin_zero: [0; 8],
+    };
+    let rc = unsafe {
+        bind(
+            raw,
+            &sockaddr as *const SOCKADDR_IN as *const SOCKADDR,
+            std::mem::size_of::<SOCKADDR_IN>() as i32,
+        )
+    };
+    unsafe { closesocket(raw) };
+    rc != SOCKET_ERROR
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn windows_udp_listeners_refuse_a_second_local_binder() {
     let v4_udp = RouteWardController::bind_udp_socket_now("127.0.0.1:0").expect("v4 udp bind");
     let v4_port = v4_udp.local_addr().expect("v4 udp addr").port();
+    assert!(
+        udp_socket_is_exclusive(&v4_udp),
+        "the daemon IPv4 UDP socket must carry SO_EXCLUSIVEADDRUSE"
+    );
+    assert!(
+        !udp_bind_with_reuse_addr_succeeds(Ipv4Addr::LOCALHOST, v4_port),
+        "a second local process must not be able to bind the daemon IPv4 UDP port, even with          SO_REUSEADDR"
+    );
     assert!(
         std::net::UdpSocket::bind(("127.0.0.1", v4_port)).is_err(),
         "a second local process must not be able to bind the daemon IPv4 UDP port"
@@ -2307,62 +2386,4 @@ async fn windows_udp_listeners_refuse_a_second_local_binder() {
         std::net::UdpSocket::bind(("::1", v6_port)).is_err(),
         "a second local process must not be able to bind the daemon IPv6 UDP port"
     );
-}
-
-/// Picks a port that is currently free for both TCP and UDP on the IPv4 loopback.
-fn allocate_free_tcp_udp_port() -> u16 {
-    loop {
-        let tcp = std::net::TcpListener::bind("127.0.0.1:0").expect("bind tcp probe");
-        let port = tcp.local_addr().expect("tcp probe addr").port();
-        if std::net::UdpSocket::bind(("127.0.0.1", port)).is_ok() {
-            return port;
-        }
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn engine_restarts_immediately_on_the_same_fixed_ports_after_an_accepted_relay_connection() {
-    let mut constants = SystemConstants::load_embedded().expect("SystemConstants");
-    let relay_port = allocate_free_tcp_udp_port();
-    let mut transparent_port = allocate_free_tcp_udp_port();
-    while transparent_port == relay_port {
-        transparent_port = allocate_free_tcp_udp_port();
-    }
-    let mut dns_port = allocate_free_tcp_udp_port();
-    while dns_port == relay_port || dns_port == transparent_port {
-        dns_port = allocate_free_tcp_udp_port();
-    }
-    let mut inspect_port = allocate_free_tcp_udp_port();
-    while [relay_port, transparent_port, dns_port].contains(&inspect_port) {
-        inspect_port = allocate_free_tcp_udp_port();
-    }
-    constants.network.default_relay_tcp_port = relay_port;
-    constants.network.default_transparent_tcp_port = transparent_port;
-    constants.network.default_dns_listen_port = dns_port;
-    constants.network.default_local_name_inspect_port = inspect_port;
-    let mut profile = ProfileConfig::load_embedded_default().expect("ProfileConfig");
-    profile.enable_logging = false;
-
-    let controller = RouteWardController::new(constants.clone(), profile, "en");
-    controller.start_engine().expect("first engine start");
-
-    // Complete a SOCKS5 greeting so the daemon has accepted and served a relay connection.
-    let mut client = TcpStream::connect(("127.0.0.1", relay_port))
-        .await
-        .expect("connect to relay");
-    client
-        .write_all(&[0x05, 0x01, 0x00])
-        .await
-        .expect("greeting");
-    let mut reply = [0u8; 2];
-    client.read_exact(&mut reply).await.expect("greeting reply");
-    assert_eq!(reply, [0x05, 0x00]);
-    drop(client);
-
-    controller.stop_engine();
-    assert!(!controller.is_running());
-    controller
-        .start_engine()
-        .expect("restart on the same fixed ports must not hit an address-in-use error");
-    controller.stop_engine();
 }

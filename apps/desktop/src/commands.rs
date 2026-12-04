@@ -982,7 +982,7 @@ impl DesktopCommandBridge {
     }
 
     /// Reads the service facts from the service control manager and caches them.
-    async fn refresh_service_facts(&self) -> ServiceFacts {
+    async fn refresh_service_facts(&self) {
         let facts = tokio::task::spawn_blocking(|| {
             routeward_core::system::windows_service::query_windows_service_status()
                 .map(|status| ServiceFacts {
@@ -997,7 +997,6 @@ impl DesktopCommandBridge {
             .store(facts.installed, Ordering::SeqCst);
         self.service_auto_start
             .store(facts.auto_start, Ordering::SeqCst);
-        facts
     }
 
     /// The daemon answered: the next unreachable period starts from zero.

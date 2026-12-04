@@ -24,8 +24,7 @@ use crate::error::ERR_KEY_CONFIG_LOAD;
 #[cfg(windows)]
 use std::path::PathBuf;
 
-#[cfg(windows)]
-const SID_LOCAL_SYSTEM: &str = "S-1-5-18";
+pub(crate) const SID_LOCAL_SYSTEM: &str = "S-1-5-18";
 #[cfg(windows)]
 const SID_BUILTIN_ADMINISTRATORS: &str = "S-1-5-32-544";
 

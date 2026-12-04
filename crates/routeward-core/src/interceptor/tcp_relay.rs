@@ -50,9 +50,10 @@ const MIN_PEEK_TIMEOUT_MS: u64 = 10;
 /// Decides whether the first datagram of a SOCKS5 UDP association may pin the association.
 ///
 /// `tcp_pid` is the process owning the TCP control connection and `sender_pid` the process owning
-/// the datagram's source port; `None` means the platform could not attribute it, in which case the
-/// first sender is accepted (fallback). A non-zero `declared_port` (DST.PORT of the ASSOCIATE
-/// request) must match the sender's source port.
+/// the datagram's source port. When the TCP owner is unknown (`None`), the platform cannot attribute
+/// anything and the first sender is accepted (fallback); when the TCP owner is known but the sender
+/// cannot be attributed, the sender is rejected. A non-zero `declared_port` (DST.PORT of the
+/// ASSOCIATE request) must match the sender's source port.
 fn udp_associate_sender_allowed(
     tcp_pid: Option<u32>,
     sender_pid: Option<u32>,
@@ -64,7 +65,8 @@ fn udp_associate_sender_allowed(
     }
     match (tcp_pid, sender_pid) {
         (Some(tcp), Some(sender)) => tcp == sender,
-        _ => true,
+        (Some(_), None) => false,
+        (None, _) => true,
     }
 }
 
@@ -1441,9 +1443,11 @@ mod tests {
             5001,
             5000
         ));
-        // PID attribution unavailable: fall back to locking onto the first sender.
+        // TCP owner unknown: fall back to locking onto the first sender.
         assert!(udp_associate_sender_allowed(None, Some(11), 0, 5000));
-        assert!(udp_associate_sender_allowed(Some(10), None, 0, 5000));
+        assert!(udp_associate_sender_allowed(None, None, 0, 5000));
+        // TCP owner known but the sender cannot be attributed: reject.
+        assert!(!udp_associate_sender_allowed(Some(10), None, 0, 5000));
         assert!(!udp_associate_sender_allowed(None, None, 5001, 5000));
     }
 
