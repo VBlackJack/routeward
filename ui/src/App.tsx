@@ -123,6 +123,7 @@ import { canStartDaemonFromUi } from './services/platform';
 import { useBlockedSummary } from './services/useBlockedSummary';
 import { useEngineControl } from './services/useEngineControl';
 import { useExperienceMode } from './services/useExperienceMode';
+import { useFileDrop } from './services/useFileDrop';
 import { useGlobalShortcuts } from './services/useGlobalShortcuts';
 import { useLocaleSync } from './services/useLocaleSync';
 import { useNetworkAutoSwitch } from './services/useNetworkAutoSwitch';
@@ -167,8 +168,6 @@ export const App: React.FC = () => {
   /** The user's own anti-leak mix, kept while the all-in-one shield is on. */
   const [rememberedShieldMix, setRememberedShieldMix] =
     useState<ShieldMix | null>(null);
-  const [draggingFile, setDraggingFile] = useState(false);
-  const dragDepthRef = useRef(0);
 
   const profile = useRouteWardProfile();
   const diagnostics = useRouteWardDiagnostics();
@@ -255,6 +254,7 @@ export const App: React.FC = () => {
       pushToast,
       pushErrorToast
     });
+  const { draggingFile, dropZoneHandlers } = useFileDrop({ handleDroppedFile });
 
   const policyOrDefault = profile.securityPolicy || {
     killSwitchEnabled: true,
@@ -874,36 +874,7 @@ export const App: React.FC = () => {
   return (
     <div
       className="relative flex min-h-screen flex-col bg-tf-bg text-tf-primary"
-      onDragEnter={(e) => {
-        if (e.dataTransfer?.types?.includes('Files')) {
-          e.preventDefault();
-          dragDepthRef.current += 1;
-          setDraggingFile(true);
-        }
-      }}
-      onDragOver={(e) => {
-        if (e.dataTransfer?.types?.includes('Files')) {
-          e.preventDefault();
-        }
-      }}
-      onDragLeave={(e) => {
-        if (e.dataTransfer?.types?.includes('Files')) {
-          e.preventDefault();
-          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-          if (dragDepthRef.current === 0) {
-            setDraggingFile(false);
-          }
-        }
-      }}
-      onDrop={(e) => {
-        e.preventDefault();
-        dragDepthRef.current = 0;
-        setDraggingFile(false);
-        const dropped = e.dataTransfer?.files?.[0];
-        if (dropped) {
-          handleDroppedFile(dropped);
-        }
-      }}
+      {...dropZoneHandlers}
     >
       {draggingFile && (
         <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-6 backdrop-blur-sm">
