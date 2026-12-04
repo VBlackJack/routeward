@@ -68,6 +68,7 @@ Les fichiers de marque et icônes de l'application se trouvent dans [`assets/bra
 ```powershell
 # Compiler d'abord le bundle frontend
 Set-Location ui
+npm ci
 npm run build
 Set-Location ..
 
