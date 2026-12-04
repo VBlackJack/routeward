@@ -73,6 +73,8 @@ use uuid::Uuid;
 
 /// Capacity of the channel announcing removed expired rules.
 const RULE_EXPIRY_CHANNEL_CAPACITY: usize = 16;
+/// Maximum number of proxies probed at the same time by `test_all_proxies`.
+const TEST_ALL_PROXIES_MAX_CONCURRENCY: usize = 8;
 /// Process name shown on records produced by the Fake-IP egress guard.
 const FAKE_IP_GUARD_PROCESS_NAME: &str = "fake-ip-guard";
 /// Rule name shown on records produced by the Fake-IP egress guard.
@@ -2270,19 +2272,37 @@ impl RouteWardController {
         Ok(report)
     }
 
+    /// Probes every configured proxy with bounded concurrency so the whole batch finishes in
+    /// roughly the time of the slowest probes instead of the sum of all timeouts. Reports keep the
+    /// profile order; proxies that vanish or fail to report are skipped.
     pub async fn test_all_proxies(&self) -> Vec<ProxyHealthReport> {
         let ids: Vec<String> = {
             let prof = self.profile.read();
             prof.proxies.iter().map(|p| p.id.clone()).collect()
         };
 
-        let mut reports = Vec::with_capacity(ids.len());
-        for id in ids {
-            if let Ok(rep) = self.test_proxy(&id).await {
-                reports.push(rep);
+        let permits = Arc::new(tokio::sync::Semaphore::new(
+            TEST_ALL_PROXIES_MAX_CONCURRENCY,
+        ));
+        let mut tasks = tokio::task::JoinSet::new();
+        for (index, id) in ids.into_iter().enumerate() {
+            let controller = self.clone();
+            let permits = Arc::clone(&permits);
+            tasks.spawn(async move {
+                let _permit = permits.acquire_owned().await.ok()?;
+                let report = controller.test_proxy(&id).await.ok()?;
+                Some((index, report))
+            });
+        }
+
+        let mut indexed = Vec::new();
+        while let Some(joined) = tasks.join_next().await {
+            if let Ok(Some(entry)) = joined {
+                indexed.push(entry);
             }
         }
-        reports
+        indexed.sort_by_key(|(index, _)| *index);
+        indexed.into_iter().map(|(_, report)| report).collect()
     }
 
     pub fn upsert_proxy(&self, mut node: ProxyNode) {

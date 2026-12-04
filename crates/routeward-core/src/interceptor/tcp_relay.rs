@@ -241,7 +241,6 @@ impl RouteWardController {
                                 proc_id.pid,
                                 &target,
                                 payload,
-                                false,
                             )
                             .await
                         {

@@ -73,15 +73,12 @@ fn windivert_address_layout_and_bitfields_are_exact() {
     addr.set_outbound(false);
     assert!(!addr.is_outbound());
 
-    let filter = build_network_filter_string(53, 853);
+    let filter = build_network_filter_string_full();
     assert!(filter.contains("ip and (tcp or udp)"));
     assert!(filter.contains("ipv6 and (tcp or udp)"));
 
     // Standard IPv6 DNS (53) is intercepted rather than dropped; DoT (853) follows blockEncryptedDnsBypass
-    assert!(!should_block_outbound_ipv6_dns_or_dot(53, 53, 853, false));
-    assert!(should_block_outbound_ipv6_dns_or_dot(853, 53, 853, false));
-    assert!(!should_block_outbound_ipv6_dns_or_dot(443, 53, 853, false));
-
+    assert!(!should_block_outbound_ipv6_dot(443, 853, true));
     assert!(should_block_outbound_ipv6_dot(853, 853, true));
     assert!(!should_block_outbound_ipv6_dot(853, 853, false));
     assert!(!should_block_outbound_ipv6_dot(53, 853, true));
