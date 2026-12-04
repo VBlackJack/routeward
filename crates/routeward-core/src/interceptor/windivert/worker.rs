@@ -42,6 +42,24 @@ struct DirectUdpDatagram<'a> {
     payload_len: u64,
 }
 
+/// Everything the network receive loop hands to [`WinDivertInterceptor::handle_network_packet`].
+struct NetLoopCtx {
+    ctrl_net: RouteWardController,
+    api: WinDivertApi,
+    /// Handle used to receive and to reinject outbound packets.
+    handle: *mut c_void,
+    /// Handle shared with the engine: zeroed by `stop`, replaced by a live reload.
+    shared_net_handle: Arc<AtomicUsize>,
+    active_net: Arc<AtomicBool>,
+    rt_handle: tokio::runtime::Handle,
+    syn_queue_producer: PendingSynQueue<(Vec<u8>, WinDivertAddress)>,
+    syn_v6_queue_producer: PendingSynQueue<(Vec<u8>, WinDivertAddress), Ipv6TransportPacketMeta>,
+    udp_queue_producer: PendingUdpQueue<(Vec<u8>, WinDivertAddress)>,
+    udp_v6_queue_producer: PendingUdpQueue<(Vec<u8>, WinDivertAddress), Ipv6TransportPacketMeta>,
+    ports: super::decision::NetworkPorts,
+    relay_port: u16,
+}
+
 /// What the data path does with a flow that belongs to a DNS server process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DnsServerFlowAction {
@@ -1588,23 +1606,30 @@ impl WinDivertInterceptor {
         >,
     ) {
         let ports = super::decision::NetworkPorts::from_constants(&ctrl_net.constants);
-        let dns_port = ports.dns;
-        let dot_port = ports.dot;
-        let quic_port = ports.quic;
-        let mdns_port = ports.mdns;
-        let llmnr_port = ports.llmnr;
-        let netbios_ns_port = ports.netbios_ns;
         std::thread::spawn(move || {
-            let handle = recv_handle_usize as *mut c_void;
-            let mut packet_buf = vec![0u8; PACKET_BUFFER_SIZE];
             let relay_port = ctrl_net.nat_table.transparent_relay_port();
+            let ctx = NetLoopCtx {
+                ctrl_net,
+                api,
+                handle: recv_handle_usize as *mut c_void,
+                shared_net_handle,
+                active_net,
+                rt_handle,
+                syn_queue_producer,
+                syn_v6_queue_producer,
+                udp_queue_producer,
+                udp_v6_queue_producer,
+                ports,
+                relay_port,
+            };
+            let mut packet_buf = vec![0u8; PACKET_BUFFER_SIZE];
 
-            while active_net.load(Ordering::Relaxed) {
+            while ctx.active_net.load(Ordering::Relaxed) {
                 let mut recv_len: u32 = 0;
                 let mut addr = WinDivertAddress::default();
                 let ok = unsafe {
-                    (api.recv)(
-                        handle,
+                    (ctx.api.recv)(
+                        ctx.handle,
                         packet_buf.as_mut_ptr() as *mut c_void,
                         packet_buf.len() as u32,
                         &mut recv_len,
@@ -1615,743 +1640,720 @@ impl WinDivertInterceptor {
                     // A closed handle is expected on shutdown and when a live reload replaced this
                     // handle; any other failure leaves the interceptor blind, so report it and
                     // clear the active flag so the rest of the engine sees the interceptor stop.
-                    let replaced = shared_net_handle.load(Ordering::Acquire) != recv_handle_usize;
-                    if active_net.load(Ordering::Relaxed) && !replaced {
-                        ctrl_net.telemetry.push_log(
+                    let replaced =
+                        ctx.shared_net_handle.load(Ordering::Acquire) != recv_handle_usize;
+                    if ctx.active_net.load(Ordering::Relaxed) && !replaced {
+                        ctx.ctrl_net.telemetry.push_log(
                             LogLevel::Error,
                             COMPONENT_WINDIVERT,
                             "WinDivertRecv failed on the network handle; packet interception has stopped".to_string(),
                         );
-                        active_net.store(false, Ordering::SeqCst);
+                        ctx.active_net.store(false, Ordering::SeqCst);
                     }
                     break;
                 }
 
                 let pkt_len = recv_len as usize;
                 let packet = &mut packet_buf[..pkt_len];
+                Self::handle_network_packet(&ctx, packet, &addr);
+            }
+        });
+    }
+    /// Handles one packet captured by the network handle: fragments, IPv6 UDP/TCP, IPv4 UDP, then
+    /// IPv4 TCP. Every path ends with the packet sent (possibly rewritten), queued or dropped.
+    fn handle_network_packet(ctx: &NetLoopCtx, packet: &mut [u8], addr: &WinDivertAddress) {
+        let ctrl_net = &ctx.ctrl_net;
+        let api = ctx.api;
+        let handle = ctx.handle;
+        let shared_net_handle = &ctx.shared_net_handle;
+        let active_net = &ctx.active_net;
+        let rt_handle = &ctx.rt_handle;
+        let syn_queue_producer = &ctx.syn_queue_producer;
+        let syn_v6_queue_producer = &ctx.syn_v6_queue_producer;
+        let udp_queue_producer = &ctx.udp_queue_producer;
+        let udp_v6_queue_producer = &ctx.udp_v6_queue_producer;
+        let ports = ctx.ports;
+        let dns_port = ports.dns;
+        let dot_port = ports.dot;
+        let quic_port = ports.quic;
+        let mdns_port = ports.mdns;
+        let llmnr_port = ports.llmnr;
+        let netbios_ns_port = ports.netbios_ns;
+        let relay_port = ctx.relay_port;
+        // The caller never reads the address again: work on a copy, as the loop body did.
+        let mut addr = *addr;
+        let pkt_len = packet.len();
 
-                // Fragmented UDP is detected before any UDP parsing: a first fragment whose UDP
-                // length exceeds the fragment would otherwise fail to parse and be reinjected
-                // without ever meeting the rules or the kill switch.
-                if let Some(frag) = parse_udp_fragment_meta(packet) {
-                    Self::handle_udp_fragment(
-                        &ctrl_net,
+        // Fragmented UDP is detected before any UDP parsing: a first fragment whose UDP
+        // length exceeds the fragment would otherwise fail to parse and be reinjected
+        // without ever meeting the rules or the kill switch.
+        if let Some(frag) = parse_udp_fragment_meta(packet) {
+            Self::handle_udp_fragment(ctrl_net, &api, handle, &packet[..pkt_len], &addr, &frag);
+            return;
+        }
+
+        // A later fragment that is not UDP (the filter captures every IPv6 fragment and any
+        // IPv4 one) carries no transport header: its payload must never be parsed as TCP
+        // or UDP, so it is released untouched.
+        if is_non_first_ip_fragment(packet) {
+            Self::send_packet_guarded(ctrl_net, &api, handle, &packet[..pkt_len], &addr);
+            return;
+        }
+
+        // Case 0: Outbound IPv6 DNS (port 53), DoT (port 853), QUIC (port 443), or mDNS/LLMNR
+        if let Some(v6_meta) = parse_ipv6_transport_meta(packet) {
+            let (kill_switch_enabled, block_encrypted_dns, block_quic) = {
+                let prof = ctrl_net.profile.read();
+                (
+                    prof.security_policy.kill_switch_enabled,
+                    prof.security_policy.block_encrypted_dns_bypass,
+                    prof.security_policy.block_quic_udp_443,
+                )
+            };
+            if v6_meta.next_header == crate::interceptor::nat::IPPROTO_UDP
+                && !ctrl_net.nat_table.is_self_udp_port(v6_meta.src_port)
+            {
+                if should_block_outbound_ipv6_dot(v6_meta.dst_port, dot_port, block_encrypted_dns)
+                    && !ctrl_net.nat_table.is_loop_or_excluded(
+                        None,
+                        v6_meta.src_ip,
+                        v6_meta.src_port,
+                        v6_meta.dst_ip,
+                        v6_meta.dst_port,
+                    )
+                {
+                    Self::record_dot_blocked(
+                        ctrl_net,
+                        TransportProtocol::Udp,
+                        0,
+                        "ipv6-dns",
+                        "ipv6-dns",
+                        IpAddr::V6(v6_meta.src_ip),
+                        v6_meta.src_port,
+                        IpAddr::V6(v6_meta.dst_ip),
+                        v6_meta.dst_port,
+                    );
+                    if Self::icmp_rejection_allowed(
+                        IpAddr::V6(v6_meta.src_ip),
+                        v6_meta.src_port,
+                        IpAddr::V6(v6_meta.dst_ip),
+                        v6_meta.dst_port,
+                    ) {
+                        if let Some(mut icmp6_reply) =
+                            build_forged_ipv6_icmpv6_port_unreachable(packet)
+                        {
+                            Self::inject_inbound_packet(
+                                ctrl_net,
+                                &api,
+                                handle,
+                                &mut icmp6_reply,
+                                addr,
+                            );
+                        }
+                    }
+                    return;
+                }
+                if v6_meta.dst_port == quic_port && block_quic {
+                    if Self::icmp_rejection_allowed(
+                        IpAddr::V6(v6_meta.src_ip),
+                        v6_meta.src_port,
+                        IpAddr::V6(v6_meta.dst_ip),
+                        v6_meta.dst_port,
+                    ) {
+                        if let Some(mut icmp6_reply) =
+                            build_forged_ipv6_icmpv6_port_unreachable(packet)
+                        {
+                            Self::inject_inbound_packet(
+                                ctrl_net,
+                                &api,
+                                handle,
+                                &mut icmp6_reply,
+                                addr,
+                            );
+                        }
+                    }
+                    Self::record_quic_udp_443_blocked(
+                        ctrl_net,
+                        quic_port,
+                        IpAddr::V6(v6_meta.src_ip),
+                        v6_meta.src_port,
+                        IpAddr::V6(v6_meta.dst_ip),
+                        v6_meta.dst_port,
+                    );
+                    return;
+                }
+                if v6_meta.dst_port == mdns_port || v6_meta.dst_port == llmnr_port {
+                    let udp_payload = &packet
+                        [v6_meta.payload_offset..v6_meta.payload_offset + v6_meta.payload_len];
+                    if !matches!(
+                        ctrl_net.dns.classify_local_name_query(udp_payload),
+                        LocalNameQueryDecision::AllowLocal { .. }
+                    ) {
+                        return;
+                    }
+                    Self::send_packet_guarded(ctrl_net, &api, handle, &packet[..pkt_len], &addr);
+                    return;
+                }
+                if v6_meta.dst_port == dns_port
+                    && !v6_meta.dst_ip.is_loopback()
+                    && !v6_meta.dst_ip.is_multicast()
+                    && !v6_meta.dst_ip.is_unspecified()
+                {
+                    if Self::handle_dns_server_udp(
+                        ctrl_net,
                         &api,
                         handle,
                         &packet[..pkt_len],
                         &addr,
-                        &frag,
-                    );
-                    continue;
-                }
-
-                // A later fragment that is not UDP (the filter captures every IPv6 fragment and any
-                // IPv4 one) carries no transport header: its payload must never be parsed as TCP
-                // or UDP, so it is released untouched.
-                if is_non_first_ip_fragment(packet) {
-                    Self::send_packet_guarded(&ctrl_net, &api, handle, &packet[..pkt_len], &addr);
-                    continue;
-                }
-
-                // Case 0: Outbound IPv6 DNS (port 53), DoT (port 853), QUIC (port 443), or mDNS/LLMNR
-                if let Some(v6_meta) = parse_ipv6_transport_meta(packet) {
-                    let (kill_switch_enabled, block_encrypted_dns, block_quic) = {
-                        let prof = ctrl_net.profile.read();
-                        (
-                            prof.security_policy.kill_switch_enabled,
-                            prof.security_policy.block_encrypted_dns_bypass,
-                            prof.security_policy.block_quic_udp_443,
-                        )
-                    };
-                    if v6_meta.next_header == crate::interceptor::nat::IPPROTO_UDP
-                        && !ctrl_net.nat_table.is_self_udp_port(v6_meta.src_port)
-                    {
-                        if should_block_outbound_ipv6_dot(
-                            v6_meta.dst_port,
-                            dot_port,
-                            block_encrypted_dns,
-                        ) && !ctrl_net.nat_table.is_loop_or_excluded(
-                            None,
-                            v6_meta.src_ip,
-                            v6_meta.src_port,
+                        IpAddr::V6(v6_meta.src_ip),
+                        v6_meta.src_port,
+                        IpAddr::V6(v6_meta.dst_ip),
+                        &packet
+                            [v6_meta.payload_offset..v6_meta.payload_offset + v6_meta.payload_len],
+                    ) {
+                        return;
+                    }
+                    ctrl_net.record_orig_dns_resolver(SocketAddr::new(
+                        IpAddr::V6(v6_meta.dst_ip),
+                        v6_meta.dst_port,
+                    ));
+                    let dns_payload = &packet
+                        [v6_meta.payload_offset..v6_meta.payload_offset + v6_meta.payload_len];
+                    if let Some(fast_resp) = ctrl_net.resolve_dns_query_fast(dns_payload) {
+                        let final_resp = if let Ok(parsed_q) = parse_dns_query(dns_payload) {
+                            enforce_udp_truncation(
+                                &fast_resp,
+                                &parsed_q,
+                                parsed_q.max_udp_payload_bytes,
+                            )
+                        } else {
+                            fast_resp
+                        };
+                        if let Some(mut forged) = build_forged_ipv6_udp_reply(
                             v6_meta.dst_ip,
                             v6_meta.dst_port,
+                            v6_meta.src_ip,
+                            v6_meta.src_port,
+                            &final_resp,
                         ) {
-                            Self::record_dot_blocked(
-                                &ctrl_net,
-                                TransportProtocol::Udp,
-                                0,
-                                "ipv6-dns",
-                                "ipv6-dns",
-                                IpAddr::V6(v6_meta.src_ip),
-                                v6_meta.src_port,
-                                IpAddr::V6(v6_meta.dst_ip),
-                                v6_meta.dst_port,
-                            );
-                            if Self::icmp_rejection_allowed(
-                                IpAddr::V6(v6_meta.src_ip),
-                                v6_meta.src_port,
-                                IpAddr::V6(v6_meta.dst_ip),
-                                v6_meta.dst_port,
-                            ) {
-                                if let Some(mut icmp6_reply) =
-                                    build_forged_ipv6_icmpv6_port_unreachable(packet)
-                                {
-                                    Self::inject_inbound_packet(
-                                        &ctrl_net,
-                                        &api,
-                                        handle,
-                                        &mut icmp6_reply,
-                                        addr,
-                                    );
-                                }
-                            }
-                            continue;
+                            Self::inject_inbound_packet(ctrl_net, &api, handle, &mut forged, addr);
                         }
-                        if v6_meta.dst_port == quic_port && block_quic {
-                            if Self::icmp_rejection_allowed(
-                                IpAddr::V6(v6_meta.src_ip),
-                                v6_meta.src_port,
-                                IpAddr::V6(v6_meta.dst_ip),
-                                v6_meta.dst_port,
-                            ) {
-                                if let Some(mut icmp6_reply) =
-                                    build_forged_ipv6_icmpv6_port_unreachable(packet)
-                                {
-                                    Self::inject_inbound_packet(
-                                        &ctrl_net,
-                                        &api,
-                                        handle,
-                                        &mut icmp6_reply,
-                                        addr,
-                                    );
-                                }
-                            }
-                            Self::record_quic_udp_443_blocked(
-                                &ctrl_net,
-                                quic_port,
-                                IpAddr::V6(v6_meta.src_ip),
-                                v6_meta.src_port,
-                                IpAddr::V6(v6_meta.dst_ip),
-                                v6_meta.dst_port,
-                            );
-                            continue;
-                        }
-                        if v6_meta.dst_port == mdns_port || v6_meta.dst_port == llmnr_port {
-                            let udp_payload = &packet[v6_meta.payload_offset
-                                ..v6_meta.payload_offset + v6_meta.payload_len];
-                            if !matches!(
-                                ctrl_net.dns.classify_local_name_query(udp_payload),
-                                LocalNameQueryDecision::AllowLocal { .. }
-                            ) {
-                                continue;
-                            }
-                            Self::send_packet_guarded(
-                                &ctrl_net,
-                                &api,
-                                handle,
-                                &packet[..pkt_len],
-                                &addr,
-                            );
-                            continue;
-                        }
-                        if v6_meta.dst_port == dns_port
-                            && !v6_meta.dst_ip.is_loopback()
-                            && !v6_meta.dst_ip.is_multicast()
-                            && !v6_meta.dst_ip.is_unspecified()
-                        {
-                            if Self::handle_dns_server_udp(
-                                &ctrl_net,
-                                &api,
-                                handle,
-                                &packet[..pkt_len],
-                                &addr,
-                                IpAddr::V6(v6_meta.src_ip),
-                                v6_meta.src_port,
-                                IpAddr::V6(v6_meta.dst_ip),
-                                &packet[v6_meta.payload_offset
-                                    ..v6_meta.payload_offset + v6_meta.payload_len],
-                            ) {
-                                continue;
-                            }
-                            ctrl_net.record_orig_dns_resolver(SocketAddr::new(
-                                IpAddr::V6(v6_meta.dst_ip),
-                                v6_meta.dst_port,
-                            ));
-                            let dns_payload = &packet[v6_meta.payload_offset
-                                ..v6_meta.payload_offset + v6_meta.payload_len];
-                            if let Some(fast_resp) = ctrl_net.resolve_dns_query_fast(dns_payload) {
-                                let final_resp = if let Ok(parsed_q) = parse_dns_query(dns_payload)
-                                {
-                                    enforce_udp_truncation(
-                                        &fast_resp,
-                                        &parsed_q,
-                                        parsed_q.max_udp_payload_bytes,
-                                    )
-                                } else {
-                                    fast_resp
-                                };
-                                if let Some(mut forged) = build_forged_ipv6_udp_reply(
-                                    v6_meta.dst_ip,
-                                    v6_meta.dst_port,
-                                    v6_meta.src_ip,
-                                    v6_meta.src_port,
-                                    &final_resp,
-                                ) {
-                                    Self::inject_inbound_packet(
-                                        &ctrl_net,
-                                        &api,
-                                        handle,
-                                        &mut forged,
-                                        addr,
-                                    );
-                                }
-                                continue;
-                            }
-
-                            let query_vec = dns_payload.to_vec();
-                            let ctrl_async = ctrl_net.clone();
-                            let active_async = Arc::clone(&active_net);
-                            let net_handle_async = Arc::clone(&shared_net_handle);
-                            let reply_addr = addr;
-                            let src_ip = v6_meta.src_ip;
-                            let src_port = v6_meta.src_port;
-                            let dst_ip = v6_meta.dst_ip;
-                            let dst_port = v6_meta.dst_port;
-                            let api_copy = api;
-                            rt_handle.spawn(async move {
-                                let orig_resolver =
-                                    Some(SocketAddr::new(IpAddr::V6(dst_ip), dst_port));
-                                let resp_bytes = ctrl_async
-                                    .resolve_dns_query_async(&query_vec, orig_resolver, true)
-                                    .await;
-                                if !active_async.load(Ordering::Relaxed) || resp_bytes.is_empty() {
-                                    return;
-                                }
-                                if let Some(mut forged) = build_forged_ipv6_udp_reply(
-                                    dst_ip,
-                                    dst_port,
-                                    src_ip,
-                                    src_port,
-                                    &resp_bytes,
-                                ) {
-                                    let h_ptr =
-                                        net_handle_async.load(Ordering::Acquire) as *mut c_void;
-                                    Self::inject_inbound_packet(
-                                        &ctrl_async,
-                                        &api_copy,
-                                        h_ptr,
-                                        &mut forged,
-                                        reply_addr,
-                                    );
-                                }
-                            });
-                            continue;
-                        }
-                        if super::decision::is_routable_unicast_ipv6_udp_dest(v6_meta.dst_ip)
-                            && !ctrl_net.nat_table.is_loop_or_excluded(
-                                None,
-                                v6_meta.src_ip,
-                                v6_meta.src_port,
-                                v6_meta.dst_ip,
-                                v6_meta.dst_port,
-                            )
-                        {
-                            let resolved = ctrl_net.nat_table.try_resolve_pid_nonblocking(
-                                SocketKey::new(IPPROTO_UDP, true, v6_meta.src_port),
-                                ProcessResolver::find_pid_for_udp_port,
-                            );
-                            if resolved.is_some() {
-                                Self::dispatch_resolved_ipv6_udp(
-                                    &ctrl_net,
-                                    &active_net,
-                                    &api,
-                                    &shared_net_handle,
-                                    &rt_handle,
-                                    packet,
-                                    &addr,
-                                    v6_meta,
-                                    resolved,
-                                );
-                            } else if let Some(evicted) = udp_v6_queue_producer.enqueue(
-                                &ctrl_net.nat_table,
-                                (packet.to_vec(), addr),
-                                v6_meta,
-                                kill_switch_enabled,
-                            ) {
-                                ctrl_net.log_pending_udp_outcome(&evicted);
-                                if let PendingUdpOutcome::TimedOutReinject {
-                                    payload: (ev_pkt, ev_addr),
-                                    ..
-                                } = evicted
-                                {
-                                    Self::send_packet_guarded(
-                                        &ctrl_net, &api, handle, &ev_pkt, &ev_addr,
-                                    );
-                                }
-                            }
-                            continue;
-                        }
-                    } else if parse_ipv6_tcp_meta(packet).is_some() {
-                        if v6_meta.src_port == relay_port {
-                            let Some(session) = ctrl_net
-                                .nat_table
-                                .get_session_by_relay_peer(v6_meta.dst_ip, v6_meta.dst_port)
-                            else {
-                                continue;
-                            };
-                            if !reflect_relay_reply_ipv6_to_client(packet, &session) {
-                                continue;
-                            }
-                            addr.set_outbound(false);
-                            addr.clear_impostor();
-                            unsafe {
-                                let _ = (api.calc_checksums)(
-                                    packet.as_mut_ptr() as *mut c_void,
-                                    pkt_len as u32,
-                                    &mut addr as *mut WinDivertAddress,
-                                    0,
-                                );
-                            }
-                        } else if Self::dns_server_syn_before_session_v6(
-                            &ctrl_net, &api, handle, packet, &addr, &v6_meta,
-                        ) {
-                            // Case B0 (IPv6): see the IPv4 twin.
-                            continue;
-                        } else if let Some(existing_session) = ctrl_net
-                            .nat_table
-                            .get_session_by_flow(&v6_meta.outbound_flow_key())
-                        {
-                            if matches!(
-                                existing_session.action,
-                                RuleAction::Proxy { .. }
-                                    | RuleAction::Chain { .. }
-                                    | RuleAction::Direct
-                            ) && reflect_outbound_ipv6_to_local_relay(packet, relay_port)
-                            {
-                                addr.set_outbound(false);
-                                addr.clear_impostor();
-                                unsafe {
-                                    let _ = (api.calc_checksums)(
-                                        packet.as_mut_ptr() as *mut c_void,
-                                        pkt_len as u32,
-                                        &mut addr as *mut WinDivertAddress,
-                                        0,
-                                    );
-                                }
-                            }
-                        } else if v6_meta.is_syn_only() {
-                            let resolved = ctrl_net.nat_table.try_resolve_pid_nonblocking(
-                                SocketKey::new(IPPROTO_TCP, true, v6_meta.src_port),
-                                ProcessResolver::find_pid_for_tcp_port,
-                            );
-                            if resolved.is_some()
-                                || (v6_meta.dst_port == dns_port
-                                    && !ctrl_net.nat_table.is_self_tcp_port(v6_meta.src_port))
-                            {
-                                Self::dispatch_resolved_ipv6_syn(
-                                    &ctrl_net, &api, handle, packet, &mut addr, v6_meta, resolved,
-                                );
-                            } else {
-                                if let Some(evicted) =
-                                    syn_v6_queue_producer.enqueue((packet.to_vec(), addr), v6_meta)
-                                {
-                                    Self::warn_pending_syn_overflow(
-                                        &ctrl_net,
-                                        evicted.enqueued_at.elapsed().as_millis() as u64,
-                                    );
-                                }
-                            }
-                            continue;
-                        }
-                        Self::send_packet_guarded(
-                            &ctrl_net,
-                            &api,
-                            handle,
-                            &packet[..pkt_len],
-                            &addr,
-                        );
-                        continue;
+                        return;
                     }
+
+                    let query_vec = dns_payload.to_vec();
+                    let ctrl_async = ctrl_net.clone();
+                    let active_async = Arc::clone(active_net);
+                    let net_handle_async = Arc::clone(shared_net_handle);
+                    let reply_addr = addr;
+                    let src_ip = v6_meta.src_ip;
+                    let src_port = v6_meta.src_port;
+                    let dst_ip = v6_meta.dst_ip;
+                    let dst_port = v6_meta.dst_port;
+                    let api_copy = api;
+                    rt_handle.spawn(async move {
+                        let orig_resolver = Some(SocketAddr::new(IpAddr::V6(dst_ip), dst_port));
+                        let resp_bytes = ctrl_async
+                            .resolve_dns_query_async(&query_vec, orig_resolver, true)
+                            .await;
+                        if !active_async.load(Ordering::Relaxed) || resp_bytes.is_empty() {
+                            return;
+                        }
+                        if let Some(mut forged) = build_forged_ipv6_udp_reply(
+                            dst_ip,
+                            dst_port,
+                            src_ip,
+                            src_port,
+                            &resp_bytes,
+                        ) {
+                            let h_ptr = net_handle_async.load(Ordering::Acquire) as *mut c_void;
+                            Self::inject_inbound_packet(
+                                &ctrl_async,
+                                &api_copy,
+                                h_ptr,
+                                &mut forged,
+                                reply_addr,
+                            );
+                        }
+                    });
+                    return;
+                }
+                if super::decision::is_routable_unicast_ipv6_udp_dest(v6_meta.dst_ip)
+                    && !ctrl_net.nat_table.is_loop_or_excluded(
+                        None,
+                        v6_meta.src_ip,
+                        v6_meta.src_port,
+                        v6_meta.dst_ip,
+                        v6_meta.dst_port,
+                    )
+                {
+                    let resolved = ctrl_net.nat_table.try_resolve_pid_nonblocking(
+                        SocketKey::new(IPPROTO_UDP, true, v6_meta.src_port),
+                        ProcessResolver::find_pid_for_udp_port,
+                    );
+                    if resolved.is_some() {
+                        Self::dispatch_resolved_ipv6_udp(
+                            ctrl_net,
+                            active_net,
+                            &api,
+                            shared_net_handle,
+                            rt_handle,
+                            packet,
+                            &addr,
+                            v6_meta,
+                            resolved,
+                        );
+                    } else if let Some(evicted) = udp_v6_queue_producer.enqueue(
+                        &ctrl_net.nat_table,
+                        (packet.to_vec(), addr),
+                        v6_meta,
+                        kill_switch_enabled,
+                    ) {
+                        ctrl_net.log_pending_udp_outcome(&evicted);
+                        if let PendingUdpOutcome::TimedOutReinject {
+                            payload: (ev_pkt, ev_addr),
+                            ..
+                        } = evicted
+                        {
+                            Self::send_packet_guarded(ctrl_net, &api, handle, &ev_pkt, &ev_addr);
+                        }
+                    }
+                    return;
+                }
+            } else if parse_ipv6_tcp_meta(packet).is_some() {
+                if v6_meta.src_port == relay_port {
+                    let Some(session) = ctrl_net
+                        .nat_table
+                        .get_session_by_relay_peer(v6_meta.dst_ip, v6_meta.dst_port)
+                    else {
+                        return;
+                    };
+                    if !reflect_relay_reply_ipv6_to_client(packet, &session) {
+                        return;
+                    }
+                    addr.set_outbound(false);
+                    addr.clear_impostor();
+                    unsafe {
+                        let _ = (api.calc_checksums)(
+                            packet.as_mut_ptr() as *mut c_void,
+                            pkt_len as u32,
+                            &mut addr as *mut WinDivertAddress,
+                            0,
+                        );
+                    }
+                } else if Self::dns_server_syn_before_session_v6(
+                    ctrl_net, &api, handle, packet, &addr, &v6_meta,
+                ) {
+                    // Case B0 (IPv6): see the IPv4 twin.
+                    return;
+                } else if let Some(existing_session) = ctrl_net
+                    .nat_table
+                    .get_session_by_flow(&v6_meta.outbound_flow_key())
+                {
+                    if matches!(
+                        existing_session.action,
+                        RuleAction::Proxy { .. } | RuleAction::Chain { .. } | RuleAction::Direct
+                    ) && reflect_outbound_ipv6_to_local_relay(packet, relay_port)
+                    {
+                        addr.set_outbound(false);
+                        addr.clear_impostor();
+                        unsafe {
+                            let _ = (api.calc_checksums)(
+                                packet.as_mut_ptr() as *mut c_void,
+                                pkt_len as u32,
+                                &mut addr as *mut WinDivertAddress,
+                                0,
+                            );
+                        }
+                    }
+                } else if v6_meta.is_syn_only() {
+                    let resolved = ctrl_net.nat_table.try_resolve_pid_nonblocking(
+                        SocketKey::new(IPPROTO_TCP, true, v6_meta.src_port),
+                        ProcessResolver::find_pid_for_tcp_port,
+                    );
+                    if resolved.is_some()
+                        || (v6_meta.dst_port == dns_port
+                            && !ctrl_net.nat_table.is_self_tcp_port(v6_meta.src_port))
+                    {
+                        Self::dispatch_resolved_ipv6_syn(
+                            ctrl_net, &api, handle, packet, &mut addr, v6_meta, resolved,
+                        );
+                    } else {
+                        if let Some(evicted) =
+                            syn_v6_queue_producer.enqueue((packet.to_vec(), addr), v6_meta)
+                        {
+                            Self::warn_pending_syn_overflow(
+                                ctrl_net,
+                                evicted.enqueued_at.elapsed().as_millis() as u64,
+                            );
+                        }
+                    }
+                    return;
+                }
+                Self::send_packet_guarded(ctrl_net, &api, handle, &packet[..pkt_len], &addr);
+                return;
+            }
+        }
+
+        // Case 1: Outbound IPv4 UDP DNS (53), DoQ (853), QUIC (443), mDNS (5353), LLMNR (5355), or NetBIOS-NS (137)
+        if let Some(udp_meta) = parse_ipv4_udp_meta(packet) {
+            if !ctrl_net.nat_table.is_self_udp_port(udp_meta.src_port) {
+                if udp_meta.dst_port == dot_port
+                    && ctrl_net
+                        .profile
+                        .read()
+                        .security_policy
+                        .block_encrypted_dns_bypass
+                    && !ctrl_net.nat_table.is_loop_or_excluded(
+                        None,
+                        udp_meta.src_ip,
+                        udp_meta.src_port,
+                        udp_meta.dst_ip,
+                        udp_meta.dst_port,
+                    )
+                {
+                    Self::record_dot_blocked(
+                        ctrl_net,
+                        TransportProtocol::Udp,
+                        0,
+                        "udp-853",
+                        "udp-853",
+                        IpAddr::V4(udp_meta.src_ip),
+                        udp_meta.src_port,
+                        IpAddr::V4(udp_meta.dst_ip),
+                        udp_meta.dst_port,
+                    );
+                    if Self::icmp_rejection_allowed(
+                        IpAddr::V4(udp_meta.src_ip),
+                        udp_meta.src_port,
+                        IpAddr::V4(udp_meta.dst_ip),
+                        udp_meta.dst_port,
+                    ) {
+                        if let Some(mut icmp_reply) =
+                            build_forged_ipv4_icmp_port_unreachable(packet)
+                        {
+                            Self::inject_inbound_packet(
+                                ctrl_net,
+                                &api,
+                                handle,
+                                &mut icmp_reply,
+                                addr,
+                            );
+                        }
+                    }
+                    return;
                 }
 
-                // Case 1: Outbound IPv4 UDP DNS (53), DoQ (853), QUIC (443), mDNS (5353), LLMNR (5355), or NetBIOS-NS (137)
-                if let Some(udp_meta) = parse_ipv4_udp_meta(packet) {
-                    if !ctrl_net.nat_table.is_self_udp_port(udp_meta.src_port) {
-                        if udp_meta.dst_port == dot_port
-                            && ctrl_net
-                                .profile
-                                .read()
-                                .security_policy
-                                .block_encrypted_dns_bypass
-                            && !ctrl_net.nat_table.is_loop_or_excluded(
-                                None,
-                                udp_meta.src_ip,
-                                udp_meta.src_port,
-                                udp_meta.dst_ip,
-                                udp_meta.dst_port,
-                            )
+                // QUIC (UDP 443): reject with inbound ICMPv4 Port Unreachable (Type 3, Code 3), falling back to drop
+                if udp_meta.dst_port == quic_port
+                    && super::decision::should_block_quic_udp(
+                        udp_meta.dst_port,
+                        quic_port,
+                        ctrl_net.profile.read().security_policy.block_quic_udp_443,
+                    )
+                {
+                    if Self::icmp_rejection_allowed(
+                        IpAddr::V4(udp_meta.src_ip),
+                        udp_meta.src_port,
+                        IpAddr::V4(udp_meta.dst_ip),
+                        udp_meta.dst_port,
+                    ) {
+                        if let Some(mut icmp_reply) =
+                            build_forged_ipv4_icmp_port_unreachable(packet)
                         {
-                            Self::record_dot_blocked(
-                                &ctrl_net,
-                                TransportProtocol::Udp,
-                                0,
-                                "udp-853",
-                                "udp-853",
-                                IpAddr::V4(udp_meta.src_ip),
-                                udp_meta.src_port,
-                                IpAddr::V4(udp_meta.dst_ip),
-                                udp_meta.dst_port,
+                            Self::inject_inbound_packet(
+                                ctrl_net,
+                                &api,
+                                handle,
+                                &mut icmp_reply,
+                                addr,
                             );
-                            if Self::icmp_rejection_allowed(
-                                IpAddr::V4(udp_meta.src_ip),
-                                udp_meta.src_port,
-                                IpAddr::V4(udp_meta.dst_ip),
-                                udp_meta.dst_port,
-                            ) {
-                                if let Some(mut icmp_reply) =
-                                    build_forged_ipv4_icmp_port_unreachable(packet)
-                                {
-                                    Self::inject_inbound_packet(
-                                        &ctrl_net,
-                                        &api,
-                                        handle,
-                                        &mut icmp_reply,
-                                        addr,
-                                    );
-                                }
-                            }
-                            continue;
                         }
+                    }
+                    Self::record_quic_udp_443_blocked(
+                        ctrl_net,
+                        quic_port,
+                        IpAddr::V4(udp_meta.src_ip),
+                        udp_meta.src_port,
+                        IpAddr::V4(udp_meta.dst_ip),
+                        udp_meta.dst_port,
+                    );
+                    return;
+                }
 
-                        // QUIC (UDP 443): reject with inbound ICMPv4 Port Unreachable (Type 3, Code 3), falling back to drop
-                        if udp_meta.dst_port == quic_port
-                            && super::decision::should_block_quic_udp(
-                                udp_meta.dst_port,
-                                quic_port,
-                                ctrl_net.profile.read().security_policy.block_quic_udp_443,
-                            )
-                        {
-                            if Self::icmp_rejection_allowed(
-                                IpAddr::V4(udp_meta.src_ip),
-                                udp_meta.src_port,
-                                IpAddr::V4(udp_meta.dst_ip),
-                                udp_meta.dst_port,
-                            ) {
-                                if let Some(mut icmp_reply) =
-                                    build_forged_ipv4_icmp_port_unreachable(packet)
-                                {
-                                    Self::inject_inbound_packet(
-                                        &ctrl_net,
-                                        &api,
-                                        handle,
-                                        &mut icmp_reply,
-                                        addr,
-                                    );
-                                }
-                            }
-                            Self::record_quic_udp_443_blocked(
-                                &ctrl_net,
-                                quic_port,
-                                IpAddr::V4(udp_meta.src_ip),
-                                udp_meta.src_port,
-                                IpAddr::V4(udp_meta.dst_ip),
-                                udp_meta.dst_port,
+                // LLMNR (5355) and mDNS (5353): allow local names directly, block public FQDNs
+                if super::decision::is_local_discovery_udp_port(udp_meta.dst_port, ports) {
+                    let proto_label = if udp_meta.dst_port == llmnr_port {
+                        "LLMNR"
+                    } else {
+                        "mDNS"
+                    };
+                    let udp_payload = &packet
+                        [udp_meta.payload_offset..udp_meta.payload_offset + udp_meta.payload_len];
+                    match ctrl_net.dns.classify_local_name_query(udp_payload) {
+                        LocalNameQueryDecision::AllowLocal { qname } => {
+                            ctrl_net.telemetry.push_log(
+                                LogLevel::Debug,
+                                COMPONENT_WINDIVERT,
+                                format!(
+                                    "Allowed local {proto_label} query \"{qname}\" (UDP port {}) -> {}:{}",
+                                    udp_meta.dst_port, udp_meta.dst_ip, udp_meta.dst_port
+                                ),
                             );
-                            continue;
-                        }
-
-                        // LLMNR (5355) and mDNS (5353): allow local names directly, block public FQDNs
-                        if super::decision::is_local_discovery_udp_port(udp_meta.dst_port, ports) {
-                            let proto_label = if udp_meta.dst_port == llmnr_port {
-                                "LLMNR"
-                            } else {
-                                "mDNS"
-                            };
-                            let udp_payload = &packet[udp_meta.payload_offset
-                                ..udp_meta.payload_offset + udp_meta.payload_len];
-                            match ctrl_net.dns.classify_local_name_query(udp_payload) {
-                                LocalNameQueryDecision::AllowLocal { qname } => {
-                                    ctrl_net.telemetry.push_log(
-                                        LogLevel::Debug,
-                                        COMPONENT_WINDIVERT,
-                                        format!(
-                                            "Allowed local {proto_label} query \"{qname}\" (UDP port {}) -> {}:{}",
-                                            udp_meta.dst_port, udp_meta.dst_ip, udp_meta.dst_port
-                                        ),
-                                    );
-                                    Self::send_packet_guarded(
-                                        &ctrl_net,
-                                        &api,
-                                        handle,
-                                        &packet[..pkt_len],
-                                        &addr,
-                                    );
-                                    continue;
-                                }
-                                LocalNameQueryDecision::BlockPublicFqdn { qname } => {
-                                    ctrl_net.push_rate_limited_warn(
-                                        &format!("{proto_label}:{qname}"),
-                                        COMPONENT_WINDIVERT,
-                                        format!(
-                                            "Blocked public FQDN \"{qname}\" over {proto_label} (UDP port {}) {}:{} -> {}:{}",
-                                            udp_meta.dst_port,
-                                            udp_meta.src_ip,
-                                            udp_meta.src_port,
-                                            udp_meta.dst_ip,
-                                            udp_meta.dst_port
-                                        ),
-                                    );
-                                    ctrl_net.record_blocked_udp(
-                                        SocketAddr::new(
-                                            IpAddr::V4(udp_meta.src_ip),
-                                            udp_meta.src_port,
-                                        ),
-                                        BlockedRecord::new(
-                                            BlockReason::LocalNameGuard,
-                                            TransportProtocol::Udp,
-                                            format!("LocalNameGuard:{proto_label}"),
-                                        )
-                                        .process(
-                                            proto_label.to_lowercase(),
-                                            proto_label.to_lowercase(),
-                                            0,
-                                        )
-                                        .target(udp_meta.dst_ip.to_string(), udp_meta.dst_port)
-                                        .with_ip(Some(udp_meta.dst_ip.to_string()))
-                                        .with_domain(Some(qname)),
-                                    );
-                                    continue;
-                                }
-                                LocalNameQueryDecision::BlockMalformed => {
-                                    continue;
-                                }
-                            }
-                        }
-
-                        // NetBIOS-NS (137): block if targeting a non-local / public IPv4 address, allow local directly
-                        if udp_meta.dst_port == netbios_ns_port {
-                            if !is_private_or_local_ipv4(udp_meta.dst_ip) {
-                                ctrl_net.push_rate_limited_warn(
-                                    &format!("netbios:{}", udp_meta.dst_ip),
-                                    COMPONENT_WINDIVERT,
-                                    format!(
-                                        "Blocked NetBIOS-NS (UDP port {}) toward public IP {}:{}",
-                                        netbios_ns_port, udp_meta.dst_ip, udp_meta.dst_port
-                                    ),
-                                );
-                                ctrl_net.record_blocked_udp(
-                                    SocketAddr::new(IpAddr::V4(udp_meta.src_ip), udp_meta.src_port),
-                                    BlockedRecord::new(
-                                        BlockReason::LocalNameGuard,
-                                        TransportProtocol::Udp,
-                                        "LocalNameGuard:NetBIOS",
-                                    )
-                                    .process("netbios-ns", "netbios-ns", 0)
-                                    .target(udp_meta.dst_ip.to_string(), udp_meta.dst_port)
-                                    .with_ip(Some(udp_meta.dst_ip.to_string())),
-                                );
-                                continue;
-                            }
                             Self::send_packet_guarded(
-                                &ctrl_net,
+                                ctrl_net,
                                 &api,
                                 handle,
                                 &packet[..pkt_len],
                                 &addr,
                             );
-                            continue;
+                            return;
                         }
-
-                        if udp_meta.dst_port == dns_port {
-                            if Self::handle_dns_server_udp(
-                                &ctrl_net,
-                                &api,
-                                handle,
-                                &packet[..pkt_len],
-                                &addr,
-                                IpAddr::V4(udp_meta.src_ip),
-                                udp_meta.src_port,
-                                IpAddr::V4(udp_meta.dst_ip),
-                                &packet[udp_meta.payload_offset
-                                    ..udp_meta.payload_offset + udp_meta.payload_len],
-                            ) {
-                                continue;
-                            }
-                            ctrl_net.record_orig_dns_resolver(SocketAddr::new(
-                                IpAddr::V4(udp_meta.dst_ip),
-                                udp_meta.dst_port,
-                            ));
-                            let dns_payload = &packet[udp_meta.payload_offset
-                                ..udp_meta.payload_offset + udp_meta.payload_len];
-                            if let Some(fast_resp) = ctrl_net.resolve_dns_query_fast(dns_payload) {
-                                let final_resp = if let Ok(parsed_q) = parse_dns_query(dns_payload)
-                                {
-                                    enforce_udp_truncation(
-                                        &fast_resp,
-                                        &parsed_q,
-                                        parsed_q.max_udp_payload_bytes,
-                                    )
-                                } else {
-                                    fast_resp
-                                };
-                                if let Some(mut forged) = build_forged_ipv4_udp_reply(
-                                    udp_meta.dst_ip,
+                        LocalNameQueryDecision::BlockPublicFqdn { qname } => {
+                            ctrl_net.push_rate_limited_warn(
+                                &format!("{proto_label}:{qname}"),
+                                COMPONENT_WINDIVERT,
+                                format!(
+                                    "Blocked public FQDN \"{qname}\" over {proto_label} (UDP port {}) {}:{} -> {}:{}",
                                     udp_meta.dst_port,
                                     udp_meta.src_ip,
                                     udp_meta.src_port,
-                                    &final_resp,
-                                ) {
-                                    let mut reply_addr = addr;
-                                    reply_addr.set_outbound(false);
-                                    reply_addr.clear_impostor();
-                                    let mut send_len: u32 = 0;
-                                    unsafe {
-                                        let _ = (api.calc_checksums)(
-                                            forged.as_mut_ptr() as *mut c_void,
-                                            forged.len() as u32,
-                                            &mut reply_addr as *mut WinDivertAddress,
-                                            0,
-                                        );
-                                        let _ = (api.send)(
-                                            handle,
-                                            forged.as_ptr() as *const c_void,
-                                            forged.len() as u32,
-                                            &mut send_len,
-                                            &reply_addr as *const WinDivertAddress,
-                                        );
-                                    }
-                                }
-                                continue;
-                            }
-
-                            // Slow async path (bypassed AD domain or enableFakeIp=false real DNS-over-TCP)
-                            let query_vec = dns_payload.to_vec();
-                            let ctrl_async = ctrl_net.clone();
-                            let active_async = Arc::clone(&active_net);
-                            let net_handle_async = Arc::clone(&shared_net_handle);
-                            let mut reply_addr = addr;
-                            let src_ip = udp_meta.src_ip;
-                            let src_port = udp_meta.src_port;
-                            let dst_ip = udp_meta.dst_ip;
-                            let dst_port = udp_meta.dst_port;
-                            let api_copy = api;
-                            rt_handle.spawn(async move {
-                                let orig_resolver =
-                                    Some(SocketAddr::new(IpAddr::V4(dst_ip), dst_port));
-                                let resp_bytes = ctrl_async
-                                    .resolve_dns_query_async(&query_vec, orig_resolver, true)
-                                    .await;
-                                if !active_async.load(Ordering::Relaxed) || resp_bytes.is_empty() {
-                                    return;
-                                }
-                                if let Some(mut forged) = build_forged_ipv4_udp_reply(
-                                    dst_ip,
-                                    dst_port,
-                                    src_ip,
-                                    src_port,
-                                    &resp_bytes,
-                                ) {
-                                    reply_addr.set_outbound(false);
-                                    reply_addr.clear_impostor();
-                                    let mut send_len: u32 = 0;
-                                    let h_ptr =
-                                        net_handle_async.load(Ordering::Acquire) as *mut c_void;
-                                    if h_ptr.is_null() {
-                                        return;
-                                    }
-                                    unsafe {
-                                        let _ = (api_copy.calc_checksums)(
-                                            forged.as_mut_ptr() as *mut c_void,
-                                            forged.len() as u32,
-                                            &mut reply_addr as *mut WinDivertAddress,
-                                            0,
-                                        );
-                                        let _ = (api_copy.send)(
-                                            h_ptr,
-                                            forged.as_ptr() as *const c_void,
-                                            forged.len() as u32,
-                                            &mut send_len,
-                                            &reply_addr as *const WinDivertAddress,
-                                        );
-                                    }
-                                }
-                            });
-                            continue;
-                        }
-
-                        // General outbound IPv4 UDP interception (skipping multicast/broadcast/loopback and upstream proxy exclusions)
-                        if super::decision::is_routable_unicast_ipv4_udp_dest(udp_meta.dst_ip)
-                            && !ctrl_net.nat_table.is_loop_or_excluded(
-                                None,
-                                udp_meta.src_ip,
-                                udp_meta.src_port,
-                                udp_meta.dst_ip,
-                                udp_meta.dst_port,
-                            )
-                        {
-                            let resolved = ctrl_net.nat_table.try_resolve_pid_nonblocking(
-                                SocketKey::new(IPPROTO_UDP, false, udp_meta.src_port),
-                                ProcessResolver::find_pid_for_udp_port,
+                                    udp_meta.dst_ip,
+                                    udp_meta.dst_port
+                                ),
                             );
-                            if resolved.is_some() {
-                                Self::dispatch_resolved_udp(
-                                    &ctrl_net,
-                                    &active_net,
-                                    &api,
-                                    &shared_net_handle,
-                                    &rt_handle,
-                                    packet,
-                                    &addr,
-                                    udp_meta,
-                                    resolved,
-                                );
-                                continue;
-                            } else {
-                                let kill_switch_enabled =
-                                    ctrl_net.profile.read().security_policy.kill_switch_enabled;
-                                if let Some(evicted) = udp_queue_producer.enqueue(
-                                    &ctrl_net.nat_table,
-                                    (packet.to_vec(), addr),
-                                    udp_meta,
-                                    kill_switch_enabled,
-                                ) {
-                                    ctrl_net.log_pending_udp_outcome(&evicted);
-                                    if let PendingUdpOutcome::TimedOutReinject {
-                                        payload: (ev_pkt, ev_addr),
-                                        ..
-                                    } = evicted
-                                    {
-                                        Self::send_packet_guarded(
-                                            &ctrl_net, &api, handle, &ev_pkt, &ev_addr,
-                                        );
-                                    }
-                                }
-                                continue;
-                            }
+                            ctrl_net.record_blocked_udp(
+                                SocketAddr::new(IpAddr::V4(udp_meta.src_ip), udp_meta.src_port),
+                                BlockedRecord::new(
+                                    BlockReason::LocalNameGuard,
+                                    TransportProtocol::Udp,
+                                    format!("LocalNameGuard:{proto_label}"),
+                                )
+                                .process(proto_label.to_lowercase(), proto_label.to_lowercase(), 0)
+                                .target(udp_meta.dst_ip.to_string(), udp_meta.dst_port)
+                                .with_ip(Some(udp_meta.dst_ip.to_string()))
+                                .with_domain(Some(qname)),
+                            );
+                            return;
+                        }
+                        LocalNameQueryDecision::BlockMalformed => {
+                            return;
                         }
                     }
                 }
 
-                if let Some(meta) = parse_ipv4_tcp_meta(packet) {
-                    if Self::handle_ipv4_tcp_network_packet(
-                        &ctrl_net,
+                // NetBIOS-NS (137): block if targeting a non-local / public IPv4 address, allow local directly
+                if udp_meta.dst_port == netbios_ns_port {
+                    if !is_private_or_local_ipv4(udp_meta.dst_ip) {
+                        ctrl_net.push_rate_limited_warn(
+                            &format!("netbios:{}", udp_meta.dst_ip),
+                            COMPONENT_WINDIVERT,
+                            format!(
+                                "Blocked NetBIOS-NS (UDP port {}) toward public IP {}:{}",
+                                netbios_ns_port, udp_meta.dst_ip, udp_meta.dst_port
+                            ),
+                        );
+                        ctrl_net.record_blocked_udp(
+                            SocketAddr::new(IpAddr::V4(udp_meta.src_ip), udp_meta.src_port),
+                            BlockedRecord::new(
+                                BlockReason::LocalNameGuard,
+                                TransportProtocol::Udp,
+                                "LocalNameGuard:NetBIOS",
+                            )
+                            .process("netbios-ns", "netbios-ns", 0)
+                            .target(udp_meta.dst_ip.to_string(), udp_meta.dst_port)
+                            .with_ip(Some(udp_meta.dst_ip.to_string())),
+                        );
+                        return;
+                    }
+                    Self::send_packet_guarded(ctrl_net, &api, handle, &packet[..pkt_len], &addr);
+                    return;
+                }
+
+                if udp_meta.dst_port == dns_port {
+                    if Self::handle_dns_server_udp(
+                        ctrl_net,
                         &api,
                         handle,
-                        packet,
-                        &mut addr,
-                        meta,
-                        relay_port,
-                        dns_port,
-                        &syn_queue_producer,
+                        &packet[..pkt_len],
+                        &addr,
+                        IpAddr::V4(udp_meta.src_ip),
+                        udp_meta.src_port,
+                        IpAddr::V4(udp_meta.dst_ip),
+                        &packet[udp_meta.payload_offset
+                            ..udp_meta.payload_offset + udp_meta.payload_len],
                     ) {
-                        continue;
+                        return;
                     }
+                    ctrl_net.record_orig_dns_resolver(SocketAddr::new(
+                        IpAddr::V4(udp_meta.dst_ip),
+                        udp_meta.dst_port,
+                    ));
+                    let dns_payload = &packet
+                        [udp_meta.payload_offset..udp_meta.payload_offset + udp_meta.payload_len];
+                    if let Some(fast_resp) = ctrl_net.resolve_dns_query_fast(dns_payload) {
+                        let final_resp = if let Ok(parsed_q) = parse_dns_query(dns_payload) {
+                            enforce_udp_truncation(
+                                &fast_resp,
+                                &parsed_q,
+                                parsed_q.max_udp_payload_bytes,
+                            )
+                        } else {
+                            fast_resp
+                        };
+                        if let Some(mut forged) = build_forged_ipv4_udp_reply(
+                            udp_meta.dst_ip,
+                            udp_meta.dst_port,
+                            udp_meta.src_ip,
+                            udp_meta.src_port,
+                            &final_resp,
+                        ) {
+                            let mut reply_addr = addr;
+                            reply_addr.set_outbound(false);
+                            reply_addr.clear_impostor();
+                            let mut send_len: u32 = 0;
+                            unsafe {
+                                let _ = (api.calc_checksums)(
+                                    forged.as_mut_ptr() as *mut c_void,
+                                    forged.len() as u32,
+                                    &mut reply_addr as *mut WinDivertAddress,
+                                    0,
+                                );
+                                let _ = (api.send)(
+                                    handle,
+                                    forged.as_ptr() as *const c_void,
+                                    forged.len() as u32,
+                                    &mut send_len,
+                                    &reply_addr as *const WinDivertAddress,
+                                );
+                            }
+                        }
+                        return;
+                    }
+
+                    // Slow async path (bypassed AD domain or enableFakeIp=false real DNS-over-TCP)
+                    let query_vec = dns_payload.to_vec();
+                    let ctrl_async = ctrl_net.clone();
+                    let active_async = Arc::clone(active_net);
+                    let net_handle_async = Arc::clone(shared_net_handle);
+                    let mut reply_addr = addr;
+                    let src_ip = udp_meta.src_ip;
+                    let src_port = udp_meta.src_port;
+                    let dst_ip = udp_meta.dst_ip;
+                    let dst_port = udp_meta.dst_port;
+                    let api_copy = api;
+                    rt_handle.spawn(async move {
+                        let orig_resolver = Some(SocketAddr::new(IpAddr::V4(dst_ip), dst_port));
+                        let resp_bytes = ctrl_async
+                            .resolve_dns_query_async(&query_vec, orig_resolver, true)
+                            .await;
+                        if !active_async.load(Ordering::Relaxed) || resp_bytes.is_empty() {
+                            return;
+                        }
+                        if let Some(mut forged) = build_forged_ipv4_udp_reply(
+                            dst_ip,
+                            dst_port,
+                            src_ip,
+                            src_port,
+                            &resp_bytes,
+                        ) {
+                            reply_addr.set_outbound(false);
+                            reply_addr.clear_impostor();
+                            let mut send_len: u32 = 0;
+                            let h_ptr = net_handle_async.load(Ordering::Acquire) as *mut c_void;
+                            if h_ptr.is_null() {
+                                return;
+                            }
+                            unsafe {
+                                let _ = (api_copy.calc_checksums)(
+                                    forged.as_mut_ptr() as *mut c_void,
+                                    forged.len() as u32,
+                                    &mut reply_addr as *mut WinDivertAddress,
+                                    0,
+                                );
+                                let _ = (api_copy.send)(
+                                    h_ptr,
+                                    forged.as_ptr() as *const c_void,
+                                    forged.len() as u32,
+                                    &mut send_len,
+                                    &reply_addr as *const WinDivertAddress,
+                                );
+                            }
+                        }
+                    });
+                    return;
                 }
 
-                Self::send_packet_guarded(&ctrl_net, &api, handle, &packet[..pkt_len], &addr);
+                // General outbound IPv4 UDP interception (skipping multicast/broadcast/loopback and upstream proxy exclusions)
+                if super::decision::is_routable_unicast_ipv4_udp_dest(udp_meta.dst_ip)
+                    && !ctrl_net.nat_table.is_loop_or_excluded(
+                        None,
+                        udp_meta.src_ip,
+                        udp_meta.src_port,
+                        udp_meta.dst_ip,
+                        udp_meta.dst_port,
+                    )
+                {
+                    let resolved = ctrl_net.nat_table.try_resolve_pid_nonblocking(
+                        SocketKey::new(IPPROTO_UDP, false, udp_meta.src_port),
+                        ProcessResolver::find_pid_for_udp_port,
+                    );
+                    if resolved.is_some() {
+                        Self::dispatch_resolved_udp(
+                            ctrl_net,
+                            active_net,
+                            &api,
+                            shared_net_handle,
+                            rt_handle,
+                            packet,
+                            &addr,
+                            udp_meta,
+                            resolved,
+                        );
+                        return;
+                    } else {
+                        let kill_switch_enabled =
+                            ctrl_net.profile.read().security_policy.kill_switch_enabled;
+                        if let Some(evicted) = udp_queue_producer.enqueue(
+                            &ctrl_net.nat_table,
+                            (packet.to_vec(), addr),
+                            udp_meta,
+                            kill_switch_enabled,
+                        ) {
+                            ctrl_net.log_pending_udp_outcome(&evicted);
+                            if let PendingUdpOutcome::TimedOutReinject {
+                                payload: (ev_pkt, ev_addr),
+                                ..
+                            } = evicted
+                            {
+                                Self::send_packet_guarded(
+                                    ctrl_net, &api, handle, &ev_pkt, &ev_addr,
+                                );
+                            }
+                        }
+                        return;
+                    }
+                }
             }
-        });
+        }
+
+        if let Some(meta) = parse_ipv4_tcp_meta(packet) {
+            if Self::handle_ipv4_tcp_network_packet(
+                ctrl_net,
+                &api,
+                handle,
+                packet,
+                &mut addr,
+                meta,
+                relay_port,
+                dns_port,
+                syn_queue_producer,
+            ) {
+                return;
+            }
+        }
+
+        Self::send_packet_guarded(ctrl_net, &api, handle, &packet[..pkt_len], &addr);
     }
 
     /// Handles an outbound IPv4 TCP packet in the network reflection loop.
@@ -2451,3 +2453,7 @@ impl WinDivertInterceptor {
         false
     }
 }
+
+#[cfg(test)]
+#[path = "worker_tests.rs"]
+mod tests;
