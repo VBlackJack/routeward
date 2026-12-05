@@ -23,6 +23,11 @@ import { UI_CONFIG } from './config/constants';
 import { ThemeForgeProvider } from './theme/ThemeForgeContext';
 import { routewardClient, HttpResponseError } from './services/ipc';
 
+// Lazy modals resolve through Suspense outside act(): under CPU load the first
+// paint can take longer than the default 1 s findBy timeout.
+const LAZY_MODAL_WAIT_MS = 4000;
+const LAZY_MODAL_TEST_TIMEOUT_MS = 15000;
+
 function renderApp() {
   return render(
     <ThemeForgeProvider>
@@ -85,6 +90,8 @@ describe('App navigation and accessible modals', () => {
   });
 
   it('opens ThemeForge modal from Settings tab with ARIA dialog attributes and closes on Escape', async () => {
+    // Warm the lazy chunk so findByRole waits on React, not on a cold module transform.
+    await import('./components/ThemeForgeModal');
     renderApp();
 
     fireEvent.keyDown(window, { key: '5', altKey: true });
@@ -92,14 +99,21 @@ describe('App navigation and accessible modals', () => {
     const themeButton = screen.getByRole('button', { name: /themeforge/i });
     fireEvent.click(themeButton);
 
-    const dialog = await screen.findByRole('dialog');
+    const dialog = await screen.findByRole('dialog', undefined, { timeout: LAZY_MODAL_WAIT_MS });
     expect(dialog).toHaveAttribute('aria-modal', 'true');
+
+    // The modal is lazy-loaded, so findByRole can resolve before ModalContainer's
+    // mount effect runs. That effect moves focus into the dialog and registers the
+    // Escape listener in the same pass: wait for the focus move before pressing Escape.
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
 
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-  });
+  }, LAZY_MODAL_TEST_TIMEOUT_MS);
 
   it('auto-opens first-run wizard only after daemon connects and triggers 1-click service start on Windows', async () => {
+    // Warm the lazy chunk so findByRole waits on React, not on a cold module transform.
+    await import('./components/QuickSetupWizardModal');
     window.localStorage.removeItem(UI_CONFIG.STORAGE_KEYS.WIZARD_COMPLETED);
     const getDiagSpy = vi.spyOn(routewardClient, 'getDiagnostics').mockReturnValue({
       daemonConnected: false,
@@ -146,8 +160,11 @@ describe('App navigation and accessible modals', () => {
     });
     cleanup();
     renderApp();
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
-  });
+    // The wizard modal is lazy-loaded: wait for its chunk instead of asserting synchronously.
+    expect(
+      await screen.findByRole('dialog', undefined, { timeout: LAZY_MODAL_WAIT_MS })
+    ).toBeInTheDocument();
+  }, LAZY_MODAL_TEST_TIMEOUT_MS);
 
   it('shows specific localized toast when elevated daemon rejects insecure profile directory', async () => {
     vi.spyOn(routewardClient, 'getDiagnostics').mockReturnValue({
