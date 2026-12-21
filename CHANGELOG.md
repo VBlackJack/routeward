@@ -8,6 +8,7 @@ Format follows Keep a Changelog and RouteWard Calendar Versioning (`vYYYY.MMDD.N
 ### Security
 - Windows, UDP: a datagram of a program that could not be identified, judged blocked by the packet worker, was evaluated a second time by the forwarder without the unknown-process policy and left directly with the real IP address when the default action was direct, even with the kill switch on. The verdict of the worker is now final. The local SOCKS5 `UDP ASSOCIATE` path had the same hole and is closed too.
 - Unknown programs with `unknownProcessAction` set to a proxy no longer switch to a direct connection after the TLS SNI or HTTP `Host` inspection because the default action is direct: only a rule that names the destination address can do that.
+- Dependencies: `serde_json` 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659).
 
 ### Fixed
 - Local network cut by the kill switch: traffic whose program cannot be identified, such as Windows file sharing (SMB) sent by the kernel, now follows the address and domain rules, so the supplied local network rule and the "Router & Printers" pack apply to it. Direct is accepted only for a named destination, never for a port-only or catch-all rule.
