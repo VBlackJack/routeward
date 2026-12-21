@@ -16,7 +16,7 @@
 
 use super::dns_handler::DnsReplyCheck;
 use super::policy::{
-    block_reason_for_decision, block_reason_for_rule, port_policy_override,
+    block_reason_for_decision, is_unattributed_request, port_policy_override,
     LOCAL_NAME_GUARD_RULE_NAME, LOCAL_NAME_PROCESS_NAME,
 };
 use super::{
@@ -30,9 +30,9 @@ use crate::error::{
     ERR_KEY_UDP_NOT_SUPPORTED,
 };
 use crate::interceptor::nftables::NftablesInterceptor;
-use crate::process::ProcessResolver;
+use crate::process::{ProcessIdentity, ProcessResolver};
 use crate::proxy::udp::Socks5UdpTarget;
-use crate::rules::ConnectionRequest;
+use crate::rules::{ConnectionRequest, RuleEvaluationResult};
 use crate::telemetry::{
     udp_flow_key, BlockReason, BlockedRecord, ConnectionStatus, LogLevel, TrackedConnection,
 };
@@ -60,6 +60,15 @@ struct UdpDatagramRecord {
     tx_bytes: u64,
     /// `true` when the datagram went through a proxy or a proxy chain.
     is_proxied: bool,
+}
+
+/// The destination address of a datagram, `None` when it is addressed by name.
+fn udp_target_ip(target: &Socks5UdpTarget) -> Option<String> {
+    match target {
+        Socks5UdpTarget::Ipv4(ip, _) => Some(ip.to_string()),
+        Socks5UdpTarget::Ipv6(ip, _) => Some(ip.to_string()),
+        Socks5UdpTarget::Domain(_, _) => None,
+    }
 }
 
 impl RouteWardController {
@@ -177,22 +186,58 @@ impl RouteWardController {
         target: &Socks5UdpTarget,
         payload: &[u8],
     ) -> RouteWardResult<Vec<u8>> {
-        let raw_host = target.host_string();
-        let target_port = target.port();
-        let target_ip_str = match target {
-            Socks5UdpTarget::Ipv4(ip, _) => Some(ip.to_string()),
-            Socks5UdpTarget::Ipv6(ip, _) => Some(ip.to_string()),
-            Socks5UdpTarget::Domain(_, _) => None,
-        };
-
-        let mut eval = self.evaluate_rule(&ConnectionRequest {
+        let request = ConnectionRequest {
             process_name: process_name.to_string(),
             process_path: process_path.map(|s| s.to_string()),
-            target_host: raw_host.clone(),
-            target_ip: target_ip_str.clone(),
-            target_port,
+            target_host: target.host_string(),
+            target_ip: udp_target_ip(target),
+            target_port: target.port(),
             protocol: TransportProtocol::Udp,
-        });
+        };
+        let mut eval = self.evaluate_rule(&request);
+        let unattributed = ProcessIdentity {
+            pid,
+            name: process_name.to_string(),
+            executable_path: process_path.unwrap_or(process_name).to_string(),
+        }
+        .is_unattributed()
+            || is_unattributed_request(&request);
+        if unattributed && eval.action == RuleAction::Direct {
+            eval = self.evaluate_unattributed(
+                COMPONENT_ENGINE,
+                client_addr.port(),
+                &request,
+                "UDP sender PID or executable image unavailable",
+            );
+        }
+        self.forward_evaluated_udp_datagram(
+            client_addr,
+            process_name,
+            process_path,
+            pid,
+            target,
+            payload,
+            eval,
+        )
+        .await
+    }
+
+    /// [`Self::forward_udp_datagram`] for a datagram the caller has already evaluated: `eval` is
+    /// applied as given (the port policies still override it), never re-evaluated.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::interceptor) async fn forward_evaluated_udp_datagram(
+        &self,
+        client_addr: SocketAddr,
+        process_name: &str,
+        process_path: Option<&str>,
+        pid: u32,
+        target: &Socks5UdpTarget,
+        payload: &[u8],
+        mut eval: RuleEvaluationResult,
+    ) -> RouteWardResult<Vec<u8>> {
+        let raw_host = target.host_string();
+        let target_port = target.port();
+        let target_ip_str = udp_target_ip(target);
 
         let (kill_switch_enabled, block_udp_on_tcp_only) = {
             let prof = self.profile.read();
@@ -247,8 +292,9 @@ impl RouteWardController {
 
         match &eval.action {
             RuleAction::Block => {
-                let reason =
-                    policy_reason.unwrap_or_else(|| block_reason_for_rule(&eval.matched_rule_id));
+                let reason = policy_reason.unwrap_or_else(|| {
+                    block_reason_for_decision(Some(&eval.matched_rule_id), &eval.matched_rule_name)
+                });
                 self.record_blocked_udp(
                     client_addr,
                     BlockedRecord::new(

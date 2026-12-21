@@ -17,8 +17,7 @@
 #[cfg(not(windows))]
 use super::nftables::NftablesInterceptor;
 use super::policy::{
-    block_reason_for_decision, block_reason_for_rule, port_policy_override,
-    unknown_process_block_reason, upstream_proxy_id, UNKNOWN_PROCESS_RULE_ID,
+    block_reason_for_decision, is_unattributed_request, port_policy_override, upstream_proxy_id,
 };
 use super::{
     RouteWardController, COMPONENT_DNS, COMPONENT_ENGINE, COMPONENT_TRANSPARENT, ROUTE_BLOCK_LABEL,
@@ -27,11 +26,12 @@ use crate::config::{ProxyNode, RuleAction, TransportProtocol};
 use crate::error::{
     RouteWardError, RouteWardResult, ERR_KEY_HANDSHAKE_FAILED, ERR_KEY_PROXY_NOT_FOUND,
 };
+use crate::process::ProcessIdentity;
 use crate::proxy::http_host::HttpHostExtractor;
 use crate::proxy::sni::TlsSniExtractor;
 use crate::proxy::udp::{decode_socks5_udp_datagram, encode_socks5_udp_datagram};
 use crate::proxy::{AsyncTunnelStream, ProxyConnector};
-use crate::rules::ConnectionRequest;
+use crate::rules::{ConnectionRequest, DomainTrust};
 use crate::telemetry::{BlockReason, BlockedRecord, ConnectionStatus, LogLevel, TrackedConnection};
 use chrono::Utc;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -258,29 +258,23 @@ impl RouteWardController {
             .parse::<Ipv4Addr>()
             .ok()
             .map(|ip| ip.to_string());
-        let mut eval = self.evaluate_rule(&ConnectionRequest {
+        let request = ConnectionRequest {
             process_name: proc_id.name.clone(),
             process_path: Some(proc_id.executable_path.clone()),
             target_host: target_host.clone(),
             target_ip: target_ip_str.clone(),
             target_port,
             protocol: TransportProtocol::Tcp,
-        });
+        };
+        let mut eval = self.evaluate_rule(&request);
         let mut policy_block_reason: Option<BlockReason> = None;
         if proc_id.is_unattributed() && eval.action == RuleAction::Direct {
-            let (action, matched_rule_name) = self.resolve_unknown_process_action(
+            eval = self.evaluate_unattributed(
                 COMPONENT_ENGINE,
                 client_port,
-                &target_host,
-                target_port,
+                &request,
                 "local SOCKS5 client PID or executable image unavailable",
             );
-            eval.matched_rule_id = UNKNOWN_PROCESS_RULE_ID.to_string();
-            if action == RuleAction::Block {
-                policy_block_reason = Some(unknown_process_block_reason(&matched_rule_name));
-            }
-            eval.matched_rule_name = matched_rule_name;
-            eval.action = action;
         }
 
         let effective_host = eval
@@ -300,8 +294,9 @@ impl RouteWardController {
         }
 
         if eval.action == RuleAction::Block {
-            let reason =
-                policy_block_reason.unwrap_or_else(|| block_reason_for_rule(&eval.matched_rule_id));
+            let reason = policy_block_reason.unwrap_or_else(|| {
+                block_reason_for_decision(Some(&eval.matched_rule_id), &eval.matched_rule_name)
+            });
             let blocked_conn = TrackedConnection::blocked(
                 BlockedRecord::new(reason, TransportProtocol::Tcp, eval.matched_rule_name)
                     .process(
@@ -618,17 +613,35 @@ impl RouteWardController {
             if !is_fake_ip && resolved_domain.is_none() {
                 if let Some(inspected_domain) = self.peek_initial_domain(&client, target_port).await
                 {
-                    let eval = self.evaluate_rule(&ConnectionRequest {
+                    let request = ConnectionRequest {
                         process_name: session.process_name.clone(),
                         process_path: Some(session.process_path.clone()),
                         target_host: inspected_domain.clone(),
                         target_ip: Some(target_host.clone()),
                         target_port,
                         protocol: TransportProtocol::Tcp,
-                    });
-                    session.action = eval.action;
-                    session.matched_rule_name = eval.matched_rule_name;
-                    session_rule_id = Some(eval.matched_rule_id);
+                    };
+                    let unattributed = ProcessIdentity {
+                        pid: session.pid,
+                        name: session.process_name.clone(),
+                        executable_path: session.process_path.clone(),
+                    }
+                    .is_unattributed()
+                        || is_unattributed_request(&request);
+                    // A restrictive result applies to any program. A plain Direct releases an
+                    // unknown program only through an accepted rule; without one the decision
+                    // already taken for the session stays.
+                    let plain = self.evaluate_rule(&request);
+                    let eval = if unattributed && plain.action == RuleAction::Direct {
+                        self.accepted_unattributed_verdict(&request, DomainTrust::Inspected)
+                    } else {
+                        Some(plain)
+                    };
+                    if let Some(eval) = eval {
+                        session.action = eval.action;
+                        session.matched_rule_name = eval.matched_rule_name;
+                        session_rule_id = Some(eval.matched_rule_id);
+                    }
                     resolved_domain = Some(inspected_domain);
                 }
             }
@@ -900,15 +913,20 @@ impl RouteWardController {
 
                 let mut nat_rule_id: Option<String> = None;
                 if let Some(ref sni) = sni_domain {
-                    if proc_name != "unknown" {
-                        let sni_eval = self.evaluate_rule(&ConnectionRequest {
-                            process_name: proc_name.clone(),
-                            process_path: Some(proc_path.clone()),
-                            target_host: sni.clone(),
-                            target_ip: Some(target_host.clone()),
-                            target_port,
-                            protocol: TransportProtocol::Tcp,
-                        });
+                    let request = ConnectionRequest {
+                        process_name: proc_name.clone(),
+                        process_path: Some(proc_path.clone()),
+                        target_host: sni.clone(),
+                        target_ip: Some(target_host.clone()),
+                        target_port,
+                        protocol: TransportProtocol::Tcp,
+                    };
+                    let sni_eval = if proc_name == "unknown" {
+                        self.accepted_unattributed_verdict(&request, DomainTrust::Inspected)
+                    } else {
+                        Some(self.evaluate_rule(&request))
+                    };
+                    if let Some(sni_eval) = sni_eval {
                         eval_action = sni_eval.action;
                         matched_rule_name = sni_eval.matched_rule_name;
                         nat_rule_id = Some(sni_eval.matched_rule_id);

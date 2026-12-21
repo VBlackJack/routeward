@@ -20,12 +20,13 @@ use crate::interceptor::nat::{
 };
 use crate::interceptor::policy::{
     predict_from_evaluation, unknown_process_decision, FAKE_IP_UNMAPPED_RULE_ID,
+    FAKE_IP_UNMAPPED_RULE_NAME, UNKNOWN_PROCESS_RULE_ID,
 };
 use crate::interceptor::{
     RouteWardController, COMPONENT_DNS, COMPONENT_RULE, COMPONENT_TRANSPARENT, COMPONENT_WINDIVERT,
 };
 use crate::process::{ProcessAttribution, ProcessResolver};
-use crate::rules::{ConnectionRequest, RuleEngine, RuleEvaluationResult};
+use crate::rules::{ConnectionRequest, DomainTrust, RuleEngine, RuleEvaluationResult};
 use crate::telemetry::{BlockedRecord, ConnectionStatus, LogContext, LogLevel, TrackedConnection};
 use chrono::Utc;
 use std::net::{IpAddr, Ipv4Addr};
@@ -53,6 +54,15 @@ impl RouteWardController {
     }
 
     pub fn evaluate_rule(&self, req: &ConnectionRequest) -> RuleEvaluationResult {
+        if let Some(blocked) = self.unmapped_fake_ip_block(req) {
+            return blocked;
+        }
+        let prof = self.profile.read();
+        RuleEngine::evaluate(req, &prof.rules, &prof.default_action, Some(&self.dns))
+    }
+
+    /// The block verdict for a destination in the Fake-IP range that maps to no domain.
+    fn unmapped_fake_ip_block(&self, req: &ConnectionRequest) -> Option<RuleEvaluationResult> {
         let prof = self.profile.read();
         let parsed_v4 = req
             .target_ip
@@ -70,17 +80,17 @@ impl RouteWardController {
                             v4, req.target_port, req.process_name
                         ),
                     );
-                    return RuleEvaluationResult {
+                    return Some(RuleEvaluationResult {
                         matched_rule_id: FAKE_IP_UNMAPPED_RULE_ID.to_string(),
-                        matched_rule_name: "FakeIP:UnmappedOrExpired".to_string(),
+                        matched_rule_name: FAKE_IP_UNMAPPED_RULE_NAME.to_string(),
                         action: RuleAction::Block,
                         effective_domain: None,
                         resolved_from_fake_ip: false,
-                    };
+                    });
                 }
             }
         }
-        RuleEngine::evaluate(req, &prof.rules, &prof.default_action, Some(&self.dns))
+        None
     }
 
     /// Polls `PendingSynQueue` using the active `securityPolicy.killSwitchEnabled` setting and logs
@@ -241,8 +251,60 @@ impl RouteWardController {
         }
     }
 
-    /// Evaluates process attribution for a transparent connection, applying `resolve_unknown_process_action`
-    /// whenever the socket is `ProcessAttribution::Unknown` or its executable image could not be resolved.
+    /// The rule that may decide for a request whose program is unknown
+    /// (see [`RuleEngine::evaluate_unattributed_at`]), if any.
+    pub(in crate::interceptor) fn accepted_unattributed_verdict(
+        &self,
+        req: &ConnectionRequest,
+        domain_trust: DomainTrust,
+    ) -> Option<RuleEvaluationResult> {
+        let prof = self.profile.read();
+        RuleEngine::evaluate_unattributed_at(
+            req,
+            &prof.rules,
+            Some(&self.dns),
+            domain_trust,
+            Utc::now(),
+        )
+    }
+
+    /// Decides a request whose program is unknown: the unmapped Fake-IP guard, then an accepted
+    /// rule, then the unknown-process policy. The destination of `req` must be verified (an
+    /// address, or a hostname the client gave explicitly).
+    pub(in crate::interceptor) fn evaluate_unattributed(
+        &self,
+        component: &str,
+        client_port: u16,
+        req: &ConnectionRequest,
+        reason: &str,
+    ) -> RuleEvaluationResult {
+        if let Some(verdict) = self
+            .unmapped_fake_ip_block(req)
+            .or_else(|| self.accepted_unattributed_verdict(req, DomainTrust::Verified))
+        {
+            return verdict;
+        }
+        let (action, matched_rule_name) = self.resolve_unknown_process_action(
+            component,
+            client_port,
+            &req.target_host,
+            req.target_port,
+            reason,
+        );
+        let (effective_domain, resolved_from_fake_ip) =
+            RuleEngine::destination_domain(req, Some(&self.dns));
+        RuleEvaluationResult {
+            matched_rule_id: UNKNOWN_PROCESS_RULE_ID.to_string(),
+            matched_rule_name,
+            action,
+            effective_domain,
+            resolved_from_fake_ip,
+        }
+    }
+
+    /// Evaluates process attribution for a transparent connection. A socket that is
+    /// `ProcessAttribution::Unknown`, or whose executable image could not be resolved, goes
+    /// through `evaluate_unattributed`.
     pub fn attribute_or_apply_unknown_policy(
         &self,
         attribution: ProcessAttribution,
@@ -269,9 +331,9 @@ impl RouteWardController {
         )
     }
 
-    /// Evaluates process attribution for a transparent TCP or UDP connection, applying
-    /// `resolve_unknown_process_action` whenever the socket is `ProcessAttribution::Unknown`
-    /// or its executable image could not be resolved.
+    /// Evaluates process attribution for a transparent TCP or UDP connection. A socket that is
+    /// `ProcessAttribution::Unknown`, or whose executable image could not be resolved, goes
+    /// through `evaluate_unattributed`.
     pub fn attribute_or_apply_unknown_policy_with_proto(
         &self,
         attribution: ProcessAttribution,
@@ -289,7 +351,7 @@ impl RouteWardController {
         Option<String>,
         &'static str,
     ) {
-        match attribution {
+        let (pid, name, path, reason) = match attribution {
             ProcessAttribution::Single(identity) if !identity.is_unattributed() => {
                 let eval = self.evaluate_rule(&ConnectionRequest {
                     process_name: identity.name.clone(),
@@ -299,7 +361,7 @@ impl RouteWardController {
                     target_port,
                     protocol,
                 });
-                (
+                return (
                     identity.pid,
                     identity.name,
                     identity.executable_path,
@@ -307,7 +369,7 @@ impl RouteWardController {
                     eval.matched_rule_name,
                     eval.effective_domain,
                     "procfs_single",
-                )
+                );
             }
             ProcessAttribution::Shared {
                 primary,
@@ -333,7 +395,7 @@ impl RouteWardController {
                     target_port,
                     protocol,
                 });
-                (
+                return (
                     primary.pid,
                     primary.name,
                     primary.executable_path,
@@ -341,29 +403,18 @@ impl RouteWardController {
                     eval.matched_rule_name,
                     eval.effective_domain,
                     "procfs_shared_fork",
-                )
+                );
             }
             ProcessAttribution::Single(identity) => {
                 let reason = format!(
                     "process image unavailable for PID={} ({})",
                     identity.pid, identity.executable_path
                 );
-                let (unknown_action, rule_name) = self.resolve_unknown_process_action(
-                    COMPONENT_TRANSPARENT,
-                    client_port,
-                    target_host,
-                    target_port,
-                    &reason,
-                );
-                let resolved_dom = orig_dst_ip.and_then(|ip| self.resolve_fake_ip_any(ip));
                 (
                     identity.pid,
-                    "unknown".to_string(),
-                    "unknown".to_string(),
-                    unknown_action,
-                    rule_name,
-                    resolved_dom,
-                    "procfs_unknown",
+                    identity.name,
+                    identity.executable_path,
+                    reason,
                 )
             }
             ProcessAttribution::Shared { primary, .. } => {
@@ -371,44 +422,32 @@ impl RouteWardController {
                     "process image unavailable for shared primary PID={} ({})",
                     primary.pid, primary.executable_path
                 );
-                let (unknown_action, rule_name) = self.resolve_unknown_process_action(
-                    COMPONENT_TRANSPARENT,
-                    client_port,
-                    target_host,
-                    target_port,
-                    &reason,
-                );
-                let resolved_dom = orig_dst_ip.and_then(|ip| self.resolve_fake_ip_any(ip));
-                (
-                    primary.pid,
-                    "unknown".to_string(),
-                    "unknown".to_string(),
-                    unknown_action,
-                    rule_name,
-                    resolved_dom,
-                    "procfs_unknown",
-                )
+                (primary.pid, primary.name, primary.executable_path, reason)
             }
             ProcessAttribution::Unknown { reason } => {
-                let (unknown_action, rule_name) = self.resolve_unknown_process_action(
-                    COMPONENT_TRANSPARENT,
-                    client_port,
-                    target_host,
-                    target_port,
-                    &reason,
-                );
-                let resolved_dom = orig_dst_ip.and_then(|ip| self.resolve_fake_ip_any(ip));
-                (
-                    0,
-                    "unknown".to_string(),
-                    "unknown".to_string(),
-                    unknown_action,
-                    rule_name,
-                    resolved_dom,
-                    "procfs_unknown",
-                )
+                (0, "unknown".to_string(), "unknown".to_string(), reason)
             }
-        }
+        };
+
+        let request = ConnectionRequest {
+            process_name: name,
+            process_path: Some(path),
+            target_host: target_host.to_string(),
+            target_ip: orig_dst_ip.map(ToString::to_string),
+            target_port,
+            protocol,
+        };
+        let eval =
+            self.evaluate_unattributed(COMPONENT_TRANSPARENT, client_port, &request, &reason);
+        (
+            pid,
+            "unknown".to_string(),
+            "unknown".to_string(),
+            eval.action,
+            eval.matched_rule_name,
+            eval.effective_domain,
+            "procfs_unknown",
+        )
     }
 
     /// Predicts the outcome of `req` with the same policy functions the relays use (rules, QUIC,
@@ -418,9 +457,10 @@ impl RouteWardController {
         req: &ConnectionRequest,
     ) -> crate::interceptor::policy::PredictedOutcome {
         let eval = self.evaluate_rule(req);
+        let accepted = self.accepted_unattributed_verdict(req, DomainTrust::Verified);
         let health = self.proxy_health_snapshot();
         let prof = self.profile.read();
-        predict_from_evaluation(&prof, req, eval, &health, self.policy_ports())
+        predict_from_evaluation(&prof, req, eval, accepted, &health, self.policy_ports())
     }
 
     pub fn simulate_connection(&self, req: ConnectionRequest) -> TrackedConnection {

@@ -25,7 +25,7 @@ use crate::config::{
     ProfileConfig, RuleAction, SecurityPolicyConfig, SystemConstants, TransportProtocol,
 };
 use crate::rules::{
-    ConnectionRequest, RuleEngine, RuleEvaluationResult, DEFAULT_FALLBACK_RULE_ID,
+    ConnectionRequest, DomainTrust, RuleEngine, RuleEvaluationResult, DEFAULT_FALLBACK_RULE_ID,
     DEFAULT_FALLBACK_RULE_NAME,
 };
 use crate::telemetry::BlockReason;
@@ -37,6 +37,8 @@ use std::sync::OnceLock;
 pub const UNKNOWN_PROCESS_RULE_ID: &str = "unknown-process-action";
 /// Rule id reported when a connection targets an unmapped or expired Fake-IP address.
 pub const FAKE_IP_UNMAPPED_RULE_ID: &str = "fake-ip-unmapped";
+/// Rule name of the same guard, for the paths that only carry the rule name.
+pub const FAKE_IP_UNMAPPED_RULE_NAME: &str = "FakeIP:UnmappedOrExpired";
 /// Rule name and id used when the QUIC security policy blocks a datagram.
 pub const QUIC_POLICY_RULE_NAME: &str = "SecurityPolicy:blockQuicUdp443";
 pub const QUIC_POLICY_RULE_ID: &str = "security-policy:block-quic-udp-443";
@@ -197,6 +199,7 @@ pub fn block_reason_for_decision(rule_id: Option<&str>, rule_name: &str) -> Bloc
             return unknown_process_block_reason(rule_name)
         }
         DEFAULT_FALLBACK_RULE_NAME => return BlockReason::DefaultPolicyBlock,
+        FAKE_IP_UNMAPPED_RULE_NAME => return BlockReason::FakeIpEgressGuard,
         _ => {}
     }
     rule_id.map_or(BlockReason::RuleBlock, block_reason_for_rule)
@@ -266,27 +269,42 @@ pub fn predict_outcome_at(
     now: DateTime<Utc>,
 ) -> PredictedOutcome {
     let eval = RuleEngine::evaluate_at(request, &profile.rules, &profile.default_action, None, now);
-    predict_from_evaluation(profile, request, eval, health, ports)
+    let accepted = RuleEngine::evaluate_unattributed_at(
+        request,
+        &profile.rules,
+        None,
+        DomainTrust::Verified,
+        now,
+    );
+    predict_from_evaluation(profile, request, eval, accepted, health, ports)
 }
 
 /// Applies the policy overrides and the kill switch to an evaluation the caller already made
-/// (the controller evaluates with its Fake-IP engine, a preview without).
+/// (the controller evaluates with its Fake-IP engine, a preview without). `accepted` is the rule
+/// that may decide for an unknown program (see [`RuleEngine::evaluate_unattributed_at`]). For an
+/// unknown program it replaces `eval`, or the unknown-process policy does, as in the window
+/// driver; only the unmapped Fake-IP block of `eval` stays.
 pub fn predict_from_evaluation(
     profile: &ProfileConfig,
     request: &ConnectionRequest,
     mut eval: RuleEvaluationResult,
+    accepted: Option<RuleEvaluationResult>,
     health: &[ProxyHealthReport],
     ports: PolicyPorts,
 ) -> PredictedOutcome {
     let security = &profile.security_policy;
     let mut policy_override: Option<BlockReason> = None;
 
-    if is_unattributed_request(request) && eval.action == RuleAction::Direct {
-        let decision = unknown_process_decision(security);
-        eval.matched_rule_id = UNKNOWN_PROCESS_RULE_ID.to_string();
-        eval.matched_rule_name = decision.rule_name.to_string();
-        eval.action = decision.action;
-        policy_override = decision.reason;
+    if is_unattributed_request(request) && eval.matched_rule_id != FAKE_IP_UNMAPPED_RULE_ID {
+        if let Some(verdict) = accepted {
+            eval = verdict;
+        } else {
+            let decision = unknown_process_decision(security);
+            eval.matched_rule_id = UNKNOWN_PROCESS_RULE_ID.to_string();
+            eval.matched_rule_name = decision.rule_name.to_string();
+            eval.action = decision.action;
+            policy_override = decision.reason;
+        }
     }
 
     if let Some(over) = port_policy_override(security, ports, request.protocol, request.target_port)

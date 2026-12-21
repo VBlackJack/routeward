@@ -33,7 +33,7 @@ use crate::interceptor::dns_server_exempt::{
 use crate::interceptor::nat::PacketSourcePort;
 use crate::interceptor::policy::{
     block_reason_for_decision, ENCRYPTED_DNS_POLICY_RULE_ID, ENCRYPTED_DNS_POLICY_RULE_NAME,
-    QUIC_POLICY_RULE_ID, QUIC_POLICY_RULE_NAME, QUIC_PROCESS_NAME, UNKNOWN_PROCESS_RULE_ID,
+    QUIC_POLICY_RULE_ID, QUIC_POLICY_RULE_NAME, QUIC_PROCESS_NAME,
 };
 use crate::interceptor::ROUTE_DIRECT_LABEL;
 use crate::process::ProcessIdentity;
@@ -504,9 +504,8 @@ impl WinDivertInterceptor {
         });
     }
 
-    /// Evaluates the routing rules of a flow of `proc_id`. An unattributed process follows the
-    /// unknown-process policy instead; `unattributed_domain` then supplies the domain the
-    /// destination maps to, for the families that have a Fake-IP pool.
+    /// Evaluates the routing rules of a flow of `proc_id`. An unattributed process only follows
+    /// the rules that are safe without knowing the program, else the unknown-process policy.
     fn evaluate_flow_rule(
         ctrl: &RouteWardController,
         proc_id: &ProcessIdentity,
@@ -514,33 +513,24 @@ impl WinDivertInterceptor {
         dst_ip_str: &str,
         dst_port: u16,
         protocol: TransportProtocol,
-        unattributed_domain: impl FnOnce() -> Option<String>,
     ) -> crate::rules::RuleEvaluationResult {
+        let request = ConnectionRequest {
+            process_name: proc_id.name.clone(),
+            process_path: Some(proc_id.executable_path.clone()),
+            target_host: dst_ip_str.to_string(),
+            target_ip: Some(dst_ip_str.to_string()),
+            target_port: dst_port,
+            protocol,
+        };
         if proc_id.is_unattributed() {
-            let (unknown_action, rule_name) = ctrl.resolve_unknown_process_action(
+            ctrl.evaluate_unattributed(
                 COMPONENT_WINDIVERT,
                 src_port,
-                dst_ip_str,
-                dst_port,
+                &request,
                 "process image unavailable",
-            );
-            let resolved_dom = unattributed_domain();
-            crate::rules::RuleEvaluationResult {
-                matched_rule_id: UNKNOWN_PROCESS_RULE_ID.to_string(),
-                matched_rule_name: rule_name,
-                action: unknown_action,
-                effective_domain: resolved_dom.clone(),
-                resolved_from_fake_ip: resolved_dom.is_some(),
-            }
+            )
         } else {
-            ctrl.evaluate_rule(&ConnectionRequest {
-                process_name: proc_id.name.clone(),
-                process_path: Some(proc_id.executable_path.clone()),
-                target_host: dst_ip_str.to_string(),
-                target_ip: Some(dst_ip_str.to_string()),
-                target_port: dst_port,
-                protocol,
-            })
+            ctrl.evaluate_rule(&request)
         }
     }
 
@@ -829,7 +819,6 @@ impl WinDivertInterceptor {
                 &dst_ip_str,
                 dst.port(),
                 TransportProtocol::Tcp,
-                || ctrl.resolve_fake_ip_any(&dst.ip()),
             );
 
             // IPv4 evaluates the rules first, then overrides a DNS-over-TLS verdict.
@@ -1000,13 +989,15 @@ impl WinDivertInterceptor {
 
     /// Forwards a UDP datagram through the proxy path on the runtime and injects the reply the
     /// forwarder returns. With `reject`, the application is first answered with an ICMP Port
-    /// Unreachable; the forwarder still records the block.
+    /// Unreachable; the forwarder still records the block. `eval` is the verdict of the worker: the
+    /// forwarder applies it and never evaluates the rules a second time.
     fn forward_udp<M: UdpFlowMeta + Send + 'static>(
         path: &UdpPathCtx<'_>,
         packet: &[u8],
         addr: &WinDivertAddress,
         meta: M,
         proc_id: ProcessIdentity,
+        eval: crate::rules::RuleEvaluationResult,
         reject: bool,
     ) {
         if reject {
@@ -1027,13 +1018,14 @@ impl WinDivertInterceptor {
             let (client_addr, _) = meta.endpoints();
             let target = meta.socks_target();
             let Ok(reply_bytes) = ctrl_async
-                .forward_udp_datagram(
+                .forward_evaluated_udp_datagram(
                     client_addr,
                     &proc_name,
                     Some(&proc_path),
                     proc_pid,
                     &target,
                     &udp_payload,
+                    eval,
                 )
                 .await
             else {
@@ -1208,7 +1200,6 @@ impl WinDivertInterceptor {
             &dst_ip_str,
             dst.port(),
             TransportProtocol::Udp,
-            || ctrl.resolve_fake_ip_any(&dst.ip()),
         );
 
         let is_fake_ip = ctrl.is_in_fake_subnet_any(&dst.ip());
@@ -1217,7 +1208,7 @@ impl WinDivertInterceptor {
                 Self::pass_direct_udp(path, packet, addr, &meta, &proc_id, res_source, &eval);
             }
             UdpPlan::Forward { reject } => {
-                Self::forward_udp(path, packet, addr, meta, proc_id, reject);
+                Self::forward_udp(path, packet, addr, meta, proc_id, eval, reject);
             }
         }
     }
