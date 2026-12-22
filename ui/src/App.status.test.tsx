@@ -15,7 +15,7 @@
  */
 
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from './i18n';
 import { App } from './App';
@@ -97,9 +97,20 @@ const status = (reachable: boolean, ageMs = 0) => [
 
 const bannerTitle = () => i18n.t('app.outage_banner.title');
 
-const GRACE = { timeout: UI_CONFIG.INTERCEPTION_STOPPED_GRACE_MS + 2000 };
-const findRestartButton = () =>
-  screen.findByRole('button', { name: i18n.t('dashboard.health.restart_button') }, GRACE);
+/** Skips the grace delay of a stopped interception; call `vi.useFakeTimers` before rendering. */
+const passGrace = () =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(UI_CONFIG.INTERCEPTION_STOPPED_GRACE_MS + 1);
+  });
+
+const renderStopped = async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  renderApp();
+  await passGrace();
+};
+
+const restartButton = () =>
+  screen.getByRole('button', { name: i18n.t('dashboard.health.restart_button') });
 
 describe('App: status that matches what the daemon knows', () => {
   let profile: ProfileConfig;
@@ -130,6 +141,7 @@ describe('App: status that matches what the daemon knows', () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -198,21 +210,24 @@ describe('App: status that matches what the daemon knows', () => {
   it('restarts an engine that no longer filters by stopping then starting it', async () => {
     useDiagnostics({ interceptionActive: false });
     const toggle = vi.spyOn(routewardClient, 'toggleEngine').mockResolvedValue(diagnostics());
-    renderApp();
-    fireEvent.click(await findRestartButton());
+    await renderStopped();
+    fireEvent.click(restartButton());
     await waitFor(() => expect(toggle.mock.calls).toEqual([[false], [true]]));
   });
 
   it('does not report a loss of interception that has not lasted', async () => {
     useDiagnostics({ interceptionActive: false });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     renderApp();
     const title = i18n.t('dashboard.health.active_interception_stopped.title');
     expect(screen.queryByText(title)).not.toBeInTheDocument();
-    expect(await screen.findByText(title, {}, GRACE)).toBeInTheDocument();
+    await passGrace();
+    expect(screen.getByText(title)).toBeInTheDocument();
   });
 
   it('shows nothing green nor "protected" until the loss is confirmed, then red', async () => {
     useDiagnostics({ interceptionActive: false, proxyStatus: status(true) });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     renderApp();
     const checking = i18n.t('dashboard.health.active_checking.title');
     const title = screen.getByText(checking);
@@ -228,7 +243,8 @@ describe('App: status that matches what the daemon knows', () => {
     }
     expect(title.closest('.tf-card')).toHaveClass('border-l-tf-cyan');
     const stopped = i18n.t('dashboard.health.active_interception_stopped.title');
-    expect(await screen.findByText(stopped, {}, GRACE)).toBeInTheDocument();
+    await passGrace();
+    expect(screen.getByText(stopped)).toBeInTheDocument();
     expect(screen.queryByText(checking)).not.toBeInTheDocument();
   });
 
@@ -249,7 +265,7 @@ describe('App: status that matches what the daemon knows', () => {
     ).toBeInTheDocument();
   });
 
-  it('starts again even when the stop failed, and says when protection stays off', async () => {
+  it('says protection stays off when the start fails after the stop, and offers it', async () => {
     useDiagnostics({ interceptionActive: false });
     const toggle = vi
       .spyOn(routewardClient, 'toggleEngine')
@@ -257,18 +273,23 @@ describe('App: status that matches what the daemon knows', () => {
         if (!on) return diagnostics();
         throw new Error('start');
       });
-    renderApp();
-    fireEvent.click(await findRestartButton());
+    await renderStopped();
+    fireEvent.click(restartButton());
     expect(
       await screen.findByText(i18n.t('app.toast.engine.restart_left_off'))
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: i18n.t('app.toast.engine.turn_on') }));
     await waitFor(() => expect(toggle).toHaveBeenCalledTimes(3));
-    cleanup();
-    toggle.mockReset();
-    toggle.mockRejectedValueOnce(new Error('stop')).mockResolvedValue(diagnostics());
-    renderApp();
-    fireEvent.click(await findRestartButton());
+  });
+
+  it('starts again even when the stop failed', async () => {
+    useDiagnostics({ interceptionActive: false });
+    const toggle = vi
+      .spyOn(routewardClient, 'toggleEngine')
+      .mockRejectedValueOnce(new Error('stop'))
+      .mockResolvedValue(diagnostics());
+    await renderStopped();
+    fireEvent.click(restartButton());
     await waitFor(() => expect(toggle.mock.calls).toEqual([[false], [true]]));
   });
 
@@ -383,6 +404,8 @@ describe('App: status that matches what the daemon knows', () => {
   });
 
   it('sends a destination-only rule for "Allow this address" of the troubleshooter', async () => {
+    // Warm the lazy chunk so findByRole waits on React, not on a cold module transform.
+    await import('./components/TroubleshootModal');
     useDiagnostics({});
     vi.spyOn(routewardClient, 'listConnections').mockReturnValue([connection()]);
     const upsert = vi.spyOn(routewardClient, 'upsertRule').mockResolvedValue(profile);
