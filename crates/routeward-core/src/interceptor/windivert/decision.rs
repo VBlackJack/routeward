@@ -82,6 +82,35 @@ pub(super) fn should_reflect_direct_syn(
     }
 }
 
+/// `ERROR_INSUFFICIENT_BUFFER`: the received packet does not fit the receive buffer.
+pub(super) const ERROR_INSUFFICIENT_BUFFER_CODE: u32 = 122;
+
+/// Oversized packets in a row after which the receive loop gives up.
+pub(super) const MAX_CONSECUTIVE_OVERSIZED_PACKETS: u32 = 64;
+
+/// What the receive loop does after a failed receive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RecvFailureAction {
+    /// One packet is lost, keep receiving.
+    SkipPacket,
+    /// The interceptor cannot go on.
+    Fatal,
+}
+
+/// `consecutive_failures` counts the failed receives in a row, this one included.
+pub(super) fn recv_failure_action(
+    win32_error: u32,
+    consecutive_failures: u32,
+) -> RecvFailureAction {
+    if win32_error == ERROR_INSUFFICIENT_BUFFER_CODE
+        && consecutive_failures <= MAX_CONSECUTIVE_OVERSIZED_PACKETS
+    {
+        RecvFailureAction::SkipPacket
+    } else {
+        RecvFailureAction::Fatal
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,5 +170,24 @@ mod tests {
         assert!(!should_reflect_direct_syn(true, true, false));
         assert!(should_reflect_direct_syn(true, false, true));
         assert!(!should_reflect_direct_syn(true, false, false));
+    }
+
+    #[test]
+    fn only_oversized_packets_are_skipped_and_not_forever() {
+        for consecutive in [1, MAX_CONSECUTIVE_OVERSIZED_PACKETS] {
+            assert_eq!(
+                recv_failure_action(ERROR_INSUFFICIENT_BUFFER_CODE, consecutive),
+                RecvFailureAction::SkipPacket
+            );
+        }
+        assert_eq!(
+            recv_failure_action(
+                ERROR_INSUFFICIENT_BUFFER_CODE,
+                MAX_CONSECUTIVE_OVERSIZED_PACKETS + 1
+            ),
+            RecvFailureAction::Fatal
+        );
+        // ERROR_INVALID_HANDLE and any other code stay fatal.
+        assert_eq!(recv_failure_action(6, 1), RecvFailureAction::Fatal);
     }
 }

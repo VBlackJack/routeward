@@ -27,6 +27,7 @@ use crate::error::{
     RouteWardError, RouteWardResult, ERR_KEY_HANDSHAKE_FAILED, ERR_KEY_PROXY_NOT_FOUND,
 };
 use crate::process::ProcessIdentity;
+use crate::proxy::evidence::{ProxyObserver, ProxyOutcome};
 use crate::proxy::http_host::HttpHostExtractor;
 use crate::proxy::sni::TlsSniExtractor;
 use crate::proxy::udp::{decode_socks5_udp_datagram, encode_socks5_udp_datagram};
@@ -1213,15 +1214,20 @@ impl RouteWardController {
                             proxy_id: target_id.clone(),
                         })?
                 };
-                let (resolved_node, spn_host) =
-                    self.prepare_proxy_node_with_bootstrap_and_spn(node).await?;
+                let recorder = self.evidence_recorder(std::slice::from_ref(&node));
+                let (resolved_node, spn_host) = self
+                    .prepare_proxy_node_with_bootstrap_and_spn(node)
+                    .await
+                    // The host name of the proxy does not resolve: it cannot be reached.
+                    .inspect_err(|_| recorder.observe(target_id, ProxyOutcome::Down))?;
                 let _self_guard = self.register_self_proxy_connect_hint(&resolved_node);
-                ProxyConnector::connect_single_with_spn(
+                ProxyConnector::connect_single_observed(
                     &resolved_node,
                     spn_host.as_deref(),
                     &effective_host,
                     target_port,
                     &self.constants,
+                    &recorder,
                 )
                 .await
             }
@@ -1244,6 +1250,7 @@ impl RouteWardController {
                     }
                     (chain.strategy, nodes)
                 };
+                let recorder = self.evidence_recorder(&hops);
                 let mut resolved_hops = Vec::with_capacity(hops.len());
                 for hop in hops {
                     match self
@@ -1258,13 +1265,14 @@ impl RouteWardController {
                         }
                     }
                 }
-                ProxyConnector::connect_group_with_spns(
+                ProxyConnector::connect_group_observed(
                     strategy,
                     &resolved_hops,
                     0,
                     &effective_host,
                     target_port,
                     &self.constants,
+                    &recorder,
                 )
                 .await
             }

@@ -19,7 +19,8 @@
 use super::{RouteWardController, COMPONENT_ENGINE};
 use crate::config::InterceptionMode;
 use crate::error::{
-    RouteWardError, RouteWardResult, ERR_KEY_DAEMON_INVALID_PAUSE, ERR_KEY_DAEMON_PAUSE_NOT_ACTIVE,
+    RouteWardError, RouteWardResult, ERR_KEY_DAEMON_INVALID_PAUSE, ERR_KEY_DAEMON_IPC_ERROR,
+    ERR_KEY_DAEMON_PAUSE_NOT_ACTIVE,
 };
 use crate::system::protection_state::{
     decide_startup_action, is_valid_pause_secs, now_epoch_ms, pause_deadline_ms, ProtectionState,
@@ -28,6 +29,7 @@ use crate::system::protection_state::{
 use crate::telemetry::LogLevel;
 use parking_lot::Mutex;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::task::JoinHandle;
 
@@ -39,6 +41,15 @@ pub(crate) struct ProtectionRuntime {
     pause_task: Mutex<Option<JoinHandle<()>>>,
     /// Error key of the last failed automatic start, cleared by the next successful start.
     auto_start_error_key: Mutex<Option<String>>,
+    /// Serialises whole protection starts (listeners and interceptor). Lock order: before the
+    /// engine lifecycle lock.
+    start_gate: Mutex<()>,
+    /// Pending retries of a failed automatic start.
+    retry_task: Mutex<Option<JoinHandle<()>>>,
+    /// Bumped by every cancellation: a retry of an older generation does nothing.
+    retry_generation: AtomicU64,
+    /// Set once the daemon is stopping: no automatic start may follow.
+    shutting_down: AtomicBool,
 }
 
 impl ProtectionRuntime {
@@ -48,8 +59,20 @@ impl ProtectionRuntime {
             state: Mutex::new(ProtectionState::default()),
             pause_task: Mutex::new(None),
             auto_start_error_key: Mutex::new(None),
+            start_gate: Mutex::new(()),
+            retry_task: Mutex::new(None),
+            retry_generation: AtomicU64::new(0),
+            shutting_down: AtomicBool::new(false),
         }
     }
+}
+
+/// Outcome of one automatic start.
+enum AutoStart {
+    Restored,
+    /// No longer wanted, or nothing to do.
+    Skipped,
+    Failed,
 }
 
 /// How long a pause ending at `deadline` is meant to last from `now`, capped at the maximum.
@@ -97,10 +120,7 @@ impl RouteWardController {
         }
     }
 
-    /// Starts the relay listeners and, outside relay-only mode, the transparent interceptor.
-    /// On a transparent interceptor failure the engine is stopped again. Clears the recorded
-    /// automatic start error on success.
-    pub fn start_protection(&self) -> RouteWardResult<()> {
+    fn start_protection_gated(&self) -> RouteWardResult<()> {
         self.start_engine()?;
         let mode = self.profile.read().interception_mode;
         if mode != InterceptionMode::Relay {
@@ -113,9 +133,71 @@ impl RouteWardController {
         Ok(())
     }
 
+    /// Cancels the pending retries of a failed automatic start.
+    fn cancel_auto_start_retry(&self) {
+        self.protection
+            .retry_generation
+            .fetch_add(1, Ordering::SeqCst);
+        if let Some(handle) = self.protection.retry_task.lock().take() {
+            handle.abort();
+        }
+    }
+
+    /// Cancels the pause timer and the retries, and waits for a start in flight, so that the
+    /// daemon can stop the engine knowing that nothing will start it again. The persisted pause
+    /// is kept for the next start of the daemon.
+    pub fn shutdown_auto_start(&self) {
+        self.protection.shutting_down.store(true, Ordering::SeqCst);
+        self.cancel_pause_timer();
+        self.cancel_auto_start_retry();
+        drop(self.protection.start_gate.lock());
+    }
+
+    /// Starts protection on the user's request and records that choice. A stop or a pause that
+    /// arrives while the start is in flight wins: the engine is stopped again, nothing is
+    /// recorded and the call still succeeds, the diagnostics showing the real state.
+    pub fn start_protection_for_user(&self) -> RouteWardResult<()> {
+        let _gate = self.protection.start_gate.lock();
+        // Queued behind the final stop of the daemon: nothing may start any more.
+        if self.protection.shutting_down.load(Ordering::SeqCst) {
+            return Err(RouteWardError::DaemonError {
+                key: ERR_KEY_DAEMON_IPC_ERROR,
+                detail: "The daemon is shutting down".to_string(),
+            });
+        }
+        self.cancel_auto_start_retry();
+        // Every stop and pause bumps it before writing its own choice.
+        let generation = self.protection.retry_generation.load(Ordering::SeqCst);
+        let result = self.start_protection_gated();
+        {
+            // Checked and written under the state lock: a later stop writes after this.
+            let mut state = self.protection.state.lock();
+            if self.protection.retry_generation.load(Ordering::SeqCst) == generation {
+                result?;
+                self.cancel_pause_timer();
+                *state = ProtectionState {
+                    protection_enabled: true,
+                    paused_until_epoch_ms: None,
+                };
+                self.save_protection_state(&state);
+                return Ok(());
+            }
+        }
+        self.stop_engine();
+        Ok(())
+    }
+
+    /// Stops protection on the user's request. The choice is recorded before the engine stops,
+    /// so that an automatic start in flight sees it.
+    pub fn stop_protection(&self) {
+        self.record_protection_choice(false);
+        self.stop_engine();
+    }
+
     /// Records the user's choice (start = true, stop = false) and persists it. Either choice
-    /// cancels a pending pause.
+    /// cancels a pending pause and pending retries.
     pub fn record_protection_choice(&self, enabled: bool) {
+        self.cancel_auto_start_retry();
         self.cancel_pause_timer();
         let mut state = self.protection.state.lock();
         *state = ProtectionState {
@@ -145,8 +227,8 @@ impl RouteWardController {
                 detail: "Pause refused: protection is not running and was turned off".to_string(),
             });
         }
+        self.cancel_auto_start_retry();
         self.cancel_pause_timer();
-        self.stop_engine();
         let deadline = pause_deadline_ms(now_epoch_ms(), duration_secs);
         {
             let mut state = self.protection.state.lock();
@@ -156,6 +238,8 @@ impl RouteWardController {
             };
             self.save_protection_state(&state);
         }
+        // Recorded first: an automatic start in flight sees the pause.
+        self.stop_engine();
         self.schedule_resume(deadline);
         Ok(deadline)
     }
@@ -206,21 +290,113 @@ impl RouteWardController {
     }
 
     fn start_after_restart(&self) {
-        match self.start_protection() {
-            Ok(()) => self.telemetry.push_log(
-                LogLevel::Info,
-                COMPONENT_ENGINE,
-                "Protection restored automatically".to_string(),
-            ),
-            Err(err) => {
+        // Read before the attempt: a user action during it must cancel the retries.
+        let generation = self.protection.retry_generation.load(Ordering::SeqCst);
+        if matches!(self.start_if_wanted(generation, None), AutoStart::Failed) {
+            self.schedule_auto_start_retries(generation);
+        }
+    }
+
+    /// The one path of every automatic start. The whole of it runs under the start gate: check
+    /// that protection is wanted now, start, check again, and stop if it no longer is.
+    /// `retry` is the attempt number and the number of retries.
+    fn start_if_wanted(&self, generation: u64, retry: Option<(usize, usize)>) -> AutoStart {
+        let _gate = self.protection.start_gate.lock();
+        if self.protection.shutting_down.load(Ordering::SeqCst)
+            || self.protection.retry_generation.load(Ordering::SeqCst) != generation
+            || !self.protection_wanted_now()
+            || self.is_running()
+        {
+            return AutoStart::Skipped;
+        }
+        let context = match retry {
+            None => "Automatic protection start failed".to_string(),
+            Some((attempt, total)) => {
                 self.telemetry.push_log(
-                    LogLevel::Error,
+                    LogLevel::Info,
                     COMPONENT_ENGINE,
-                    format!("Automatic protection start failed: {err}"),
+                    format!("Retrying the automatic protection start ({attempt}/{total})"),
                 );
-                *self.protection.auto_start_error_key.lock() = Some(err.i18n_key().to_string());
+                format!("Automatic protection start retry {attempt}/{total} failed")
+            }
+        };
+        let result = self.start_protection_gated();
+        // The user may have stopped or paused protection while it was starting.
+        if !self.protection_wanted_now() {
+            self.stop_engine();
+            return AutoStart::Skipped;
+        }
+        match result {
+            Ok(()) => {
+                self.log_protection_restored();
+                AutoStart::Restored
+            }
+            Err(err) => {
+                self.record_auto_start_failure(&err, &context);
+                AutoStart::Failed
             }
         }
+    }
+
+    fn log_protection_restored(&self) {
+        self.telemetry.push_log(
+            LogLevel::Info,
+            COMPONENT_ENGINE,
+            "Protection restored automatically".to_string(),
+        );
+    }
+
+    fn record_auto_start_failure(&self, err: &RouteWardError, context: &str) {
+        self.telemetry.push_log(
+            LogLevel::Error,
+            COMPONENT_ENGINE,
+            format!("{context}: {err}"),
+        );
+        *self.protection.auto_start_error_key.lock() = Some(err.i18n_key().to_string());
+    }
+
+    /// True while the persisted choice asks for a running engine now.
+    fn protection_wanted_now(&self) -> bool {
+        let state = self.protection.state.lock();
+        state.protection_enabled && state.paused_until_epoch_ms.is_none()
+    }
+
+    fn schedule_auto_start_retries(&self, generation: u64) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let delays = self.constants.ipc.auto_start_retry_delays_ms.clone();
+        let controller = self.clone();
+        let handle = tokio::spawn(async move {
+            let total = delays.len();
+            for (index, delay_ms) in delays.into_iter().enumerate() {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                let attempt = controller.clone();
+                let retry_again = tokio::task::spawn_blocking(move || {
+                    attempt.retry_auto_start(generation, index + 1, total)
+                })
+                .await;
+                if !matches!(retry_again, Ok(true)) {
+                    return;
+                }
+            }
+            controller.telemetry.push_log(
+                LogLevel::Error,
+                COMPONENT_ENGINE,
+                format!("Automatic protection start given up after {total} retries"),
+            );
+        });
+        if let Some(previous) = self.protection.retry_task.lock().replace(handle) {
+            previous.abort();
+        }
+    }
+
+    /// One retry of a failed automatic start. Returns true when another retry is due.
+    fn retry_auto_start(&self, generation: u64, attempt: usize, total: usize) -> bool {
+        matches!(
+            self.start_if_wanted(generation, Some((attempt, total))),
+            AutoStart::Failed
+        )
     }
 
     fn schedule_resume(&self, deadline: u64) {
@@ -277,7 +453,9 @@ impl RouteWardController {
 mod tests {
     use super::*;
     use crate::config::{ProfileConfig, SystemConstants};
+    use crate::interceptor::backend::Interceptor;
     use crate::system::protection_state::{state_path_for_profile, MAX_PAUSE_SECS};
+    use std::sync::Arc;
     use uuid::Uuid;
 
     fn relay_controller(dir: &std::path::Path) -> RouteWardController {
@@ -419,6 +597,365 @@ mod tests {
             controller.diagnostics().auto_start_error_key,
             controller.auto_start_error_key()
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A relay-only daemon controller whose automatic start fails while the returned listener
+    /// holds its relay port, with protection recorded as wanted and short retry delays.
+    fn blocked_controller(
+        dir: &std::path::Path,
+        delays_ms: &[u64],
+    ) -> (RouteWardController, std::net::TcpListener) {
+        let mut profile = ProfileConfig::load_embedded_default().expect("default profile");
+        profile.interception_mode = InterceptionMode::Relay;
+        let blocker = std::net::TcpListener::bind("127.0.0.1:0").expect("blocker");
+        let mut constants = SystemConstants::load_embedded().expect("constants");
+        constants.network.default_relay_tcp_port = blocker.local_addr().expect("addr").port();
+        constants.network.default_relay_http_port = 0;
+        constants.network.default_transparent_tcp_port = 0;
+        constants.network.default_dns_listen_port = 0;
+        constants.network.default_local_name_inspect_port = 0;
+        constants.ipc.auto_start_retry_delays_ms = delays_ms.to_vec();
+        let state_path = state_path_for_profile(&dir.join("active_profile.json"));
+        ProtectionState {
+            protection_enabled: true,
+            paused_until_epoch_ms: None,
+        }
+        .save_to_path(&state_path, false)
+        .expect("seed state");
+        let controller =
+            RouteWardController::new_with_log_dir(constants, profile, "en", dir.join("logs"))
+                .with_protection_state_path(state_path);
+        (controller, blocker)
+    }
+
+    fn log_count(controller: &RouteWardController, needle: &str) -> usize {
+        controller
+            .telemetry
+            .list_logs()
+            .iter()
+            .filter(|entry| entry.message.contains(needle))
+            .count()
+    }
+
+    async fn wait_until(what: &str, condition: impl Fn() -> bool) {
+        for _ in 0..PATIENCE_POLLS {
+            if condition() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    /// Polls of 10 ms: generous, for a loaded machine.
+    const PATIENCE_POLLS: u32 = 3_000;
+    /// Retries that never come by themselves during a test.
+    const NEVER_DELAYS_MS: [u64; 1] = [3_600_000];
+
+    #[test]
+    fn retry_delays_come_from_the_constants() {
+        let constants = SystemConstants::load_embedded().expect("constants");
+        assert_eq!(
+            constants.ipc.auto_start_retry_delays_ms,
+            vec![2_000, 5_000, 15_000, 30_000, 60_000]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_port_freed_later_ends_in_a_running_engine() {
+        let dir = temp_dir();
+        let (controller, blocker) = blocked_controller(&dir, &[100; 300]);
+        controller.apply_persisted_protection();
+        assert!(!controller.is_running());
+        assert!(controller.auto_start_error_key().is_some());
+        drop(blocker);
+        wait_until("the retry to start the engine", || controller.is_running()).await;
+        wait_until("the error to clear", || {
+            controller.auto_start_error_key().is_none()
+        })
+        .await;
+        controller.stop_protection();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Asserts that the retry scheduled under `generation` is cancelled, and that running it
+    /// anyway, as an attempt already in flight would, starts nothing.
+    fn assert_retry_cancelled(controller: &RouteWardController, generation: u64) {
+        assert!(controller.protection.retry_task.lock().is_none());
+        assert!(!controller.retry_auto_start(generation, 1, 1));
+        assert!(!controller.is_running());
+        assert_eq!(log_count(controller, "Retrying"), 0);
+    }
+
+    fn pending_generation(controller: &RouteWardController) -> u64 {
+        assert!(controller.protection.retry_task.lock().is_some());
+        controller
+            .protection
+            .retry_generation
+            .load(Ordering::SeqCst)
+    }
+
+    #[tokio::test]
+    async fn a_stop_during_the_retries_wins() {
+        let dir = temp_dir();
+        let (controller, blocker) = blocked_controller(&dir, &NEVER_DELAYS_MS);
+        controller.apply_persisted_protection();
+        let generation = pending_generation(&controller);
+        controller.stop_protection();
+        drop(blocker);
+        assert_retry_cancelled(&controller, generation);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_pause_cancels_the_retries() {
+        let dir = temp_dir();
+        let (controller, blocker) = blocked_controller(&dir, &NEVER_DELAYS_MS);
+        controller.apply_persisted_protection();
+        let generation = pending_generation(&controller);
+        controller.pause_protection(600).expect("pause");
+        drop(blocker);
+        assert_retry_cancelled(&controller, generation);
+        controller.stop_protection();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    type StartHook = Box<dyn FnOnce(&RouteWardController) + Send>;
+
+    /// Interceptor without a driver, running a hook while its start is in flight.
+    #[derive(Default)]
+    struct FakeBackend {
+        active: AtomicBool,
+        fail_next_start: AtomicBool,
+        during_start: Mutex<Option<StartHook>>,
+    }
+
+    impl Interceptor for FakeBackend {
+        fn name(&self) -> &'static str {
+            "Fake"
+        }
+
+        fn start(&self, controller: RouteWardController) -> RouteWardResult<()> {
+            if self.fail_next_start.swap(false, Ordering::SeqCst) {
+                return Err(RouteWardError::DaemonError {
+                    key: ERR_KEY_DAEMON_INVALID_PAUSE,
+                    detail: "fake start failure".to_string(),
+                });
+            }
+            let hook = self.during_start.lock().take();
+            if let Some(hook) = hook {
+                hook(&controller);
+            }
+            // The start completes after whatever the hook did.
+            self.active.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn stop(&self) {
+            self.active.store(false, Ordering::SeqCst);
+        }
+
+        fn is_active(&self) -> bool {
+            self.active.load(Ordering::SeqCst)
+        }
+    }
+
+    fn intercepting_controller(dir: &std::path::Path) -> (RouteWardController, Arc<FakeBackend>) {
+        let mut profile = ProfileConfig::load_embedded_default().expect("default profile");
+        profile.interception_mode = InterceptionMode::Hybrid;
+        let mut constants = SystemConstants::load_embedded().expect("constants");
+        constants.network.default_relay_tcp_port = 0;
+        constants.network.default_relay_http_port = 0;
+        constants.network.default_transparent_tcp_port = 0;
+        constants.network.default_dns_listen_port = 0;
+        constants.network.default_local_name_inspect_port = 0;
+        constants.ipc.auto_start_retry_delays_ms = NEVER_DELAYS_MS.to_vec();
+        let mut controller =
+            RouteWardController::new_with_log_dir(constants, profile, "en", dir.join("logs"))
+                .with_protection_state_path(state_path_for_profile(
+                    &dir.join("active_profile.json"),
+                ));
+        let backend = Arc::new(FakeBackend::default());
+        controller.interceptor_backend = backend.clone();
+        (controller, backend)
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Interruption {
+        Stop,
+        Pause,
+    }
+
+    const INTERRUPTIONS: [Interruption; 2] = [Interruption::Stop, Interruption::Pause];
+
+    fn interrupt_next_start(backend: &FakeBackend, interruption: Interruption) {
+        *backend.during_start.lock() = Some(Box::new(move |controller| match interruption {
+            Interruption::Stop => controller.stop_protection(),
+            Interruption::Pause => {
+                controller.pause_protection(600).expect("pause");
+            }
+        }));
+    }
+
+    fn assert_interruption_won(
+        controller: &RouteWardController,
+        backend: &FakeBackend,
+        dir: &std::path::Path,
+        interruption: Interruption,
+    ) {
+        assert!(backend.during_start.lock().is_none(), "the start ran");
+        assert!(!controller.is_running(), "{interruption:?}");
+        assert!(!backend.is_active(), "{interruption:?}");
+        let stored = ProtectionState::load_or_default(&state_path_for_profile(
+            &dir.join("active_profile.json"),
+        ));
+        match interruption {
+            Interruption::Stop => assert!(!stored.protection_enabled),
+            Interruption::Pause => assert!(stored.paused_until_epoch_ms.is_some()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stop_or_pause_during_a_user_start_wins() {
+        for interruption in INTERRUPTIONS {
+            let dir = temp_dir();
+            let (controller, backend) = intercepting_controller(&dir);
+            interrupt_next_start(&backend, interruption);
+            controller.start_protection_for_user().expect("start reply");
+            assert_interruption_won(&controller, &backend, &dir, interruption);
+            controller.stop_protection();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stop_or_pause_during_the_end_of_a_pause_wins() {
+        for interruption in INTERRUPTIONS {
+            let dir = temp_dir();
+            let (controller, backend) = intercepting_controller(&dir);
+            controller.record_protection_choice(true);
+            let deadline = controller.pause_protection(600).expect("pause");
+            interrupt_next_start(&backend, interruption);
+            controller.resume_after_pause(deadline);
+            assert_interruption_won(&controller, &backend, &dir, interruption);
+            assert!(controller.auto_start_error_key().is_none());
+            controller.stop_protection();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stop_or_pause_during_a_retry_wins() {
+        for interruption in INTERRUPTIONS {
+            let dir = temp_dir();
+            let (controller, backend) = intercepting_controller(&dir);
+            controller.record_protection_choice(true);
+            backend.fail_next_start.store(true, Ordering::SeqCst);
+            controller.start_after_restart();
+            assert!(!controller.is_running());
+            let generation = pending_generation(&controller);
+            interrupt_next_start(&backend, interruption);
+            assert!(!controller.retry_auto_start(generation, 1, 1));
+            assert_interruption_won(&controller, &backend, &dir, interruption);
+            controller.stop_protection();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stop_then_a_start_during_a_retry_leaves_protection_on() {
+        let dir = temp_dir();
+        let (controller, backend) = intercepting_controller(&dir);
+        controller.record_protection_choice(true);
+        backend.fail_next_start.store(true, Ordering::SeqCst);
+        controller.start_after_restart();
+        let generation = pending_generation(&controller);
+
+        let user_start = Arc::new(Mutex::new(None));
+        let started = user_start.clone();
+        let runtime = tokio::runtime::Handle::current();
+        *backend.during_start.lock() = Some(Box::new(move |controller| {
+            controller.stop_protection();
+            let controller = controller.clone();
+            // Waits on the start gate held by the retry.
+            *started.lock() = Some(std::thread::spawn(move || {
+                let _runtime = runtime.enter();
+                controller.start_protection_for_user()
+            }));
+        }));
+        assert!(!controller.retry_auto_start(generation, 1, 1));
+        let thread = user_start.lock().take().expect("the retry started");
+        thread.join().expect("join").expect("user start");
+
+        assert!(controller.is_running() && backend.is_active());
+        let stored = ProtectionState::load_or_default(&state_path_for_profile(
+            &dir.join("active_profile.json"),
+        ));
+        assert!(stored.protection_enabled);
+        controller.stop_protection();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_user_start_records_the_choice_and_shutdown_blocks_automatic_starts() {
+        let dir = temp_dir();
+        let (controller, backend) = intercepting_controller(&dir);
+        controller.start_protection_for_user().expect("start");
+        assert!(controller.is_running() && backend.is_active());
+        assert!(controller.protection_wanted_now());
+        controller.shutdown_auto_start();
+        controller.stop_engine();
+        controller.start_after_restart();
+        assert!(!controller.is_running());
+        // A user start queued behind the final stop of the daemon.
+        assert!(controller.start_protection_for_user().is_err());
+        assert!(!controller.is_running() && !backend.is_active());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn the_retries_are_bounded() {
+        let dir = temp_dir();
+        let (controller, blocker) = blocked_controller(&dir, &[20, 20, 20]);
+        controller.apply_persisted_protection();
+        wait_until("the retries to be given up", || {
+            log_count(&controller, "given up after 3 retries") == 1
+        })
+        .await;
+        assert_eq!(log_count(&controller, "Retrying"), 3);
+        drop(blocker);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!controller.is_running());
+        assert!(controller.auto_start_error_key().is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn stop_records_the_choice_before_stopping_the_engine() {
+        let dir = temp_dir();
+        let controller = relay_controller(&dir);
+        controller.record_protection_choice(true);
+        let path = state_path_for_profile(&dir.join("active_profile.json"));
+        // Holding the lifecycle lock keeps `stop_engine` waiting.
+        let lifecycle = controller.engine_lifecycle.lock();
+        let stopping = controller.clone();
+        let stop = std::thread::spawn(move || stopping.stop_protection());
+        let mut recorded = false;
+        for _ in 0..PATIENCE_POLLS {
+            if !ProtectionState::load_or_default(&path).protection_enabled {
+                recorded = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            recorded,
+            "the choice must be recorded while the stop is pending"
+        );
+        assert!(!stop.is_finished());
+        drop(lifecycle);
+        stop.join().expect("stop thread");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

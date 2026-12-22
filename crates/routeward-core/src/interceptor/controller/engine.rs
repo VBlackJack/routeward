@@ -574,6 +574,20 @@ impl RouteWardController {
             self.interceptor_backend.stop();
             return Err(err);
         }
+        {
+            // A stop that arrived during the start found nothing to stop. The lifecycle lock
+            // waits for one still in progress.
+            let _lifecycle = self.engine_lifecycle.lock();
+            if !self.is_running() {
+                self.interceptor_backend.stop();
+                return Err(RouteWardError::DaemonError {
+                    key: ERR_KEY_DAEMON_IPC_ERROR,
+                    detail: format!(
+                        "The engine stopped while the {backend_name} interceptor was starting"
+                    ),
+                });
+            }
+        }
         self.telemetry.push_log(
             LogLevel::Info,
             COMPONENT_ENGINE,

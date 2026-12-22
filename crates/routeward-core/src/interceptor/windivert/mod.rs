@@ -91,8 +91,12 @@ pub(super) const WINDIVERT_FLAG_RECV_ONLY: u64 = 0x0004;
 pub(super) const WINDIVERT_SHUTDOWN_BOTH: u32 = 0x0003;
 #[cfg(windows)]
 pub(super) const SOCKET_FILTER_TCP_OUTBOUND: &str = "outbound and !loopback and (tcp or udp)";
+/// Length of the fixed IPv6 header.
 #[cfg(windows)]
-pub(super) const PACKET_BUFFER_SIZE: usize = 65535;
+const IPV6_HEADER_LEN: usize = 40;
+/// The largest packet the driver can hand over: an IPv6 header and a full payload.
+#[cfg(windows)]
+pub(super) const PACKET_BUFFER_SIZE: usize = IPV6_HEADER_LEN + u16::MAX as usize;
 pub(super) const BIT_OUTBOUND: u64 = 1 << 17;
 pub(super) const BIT_IMPOSTOR: u64 = 1 << 19;
 pub(super) const BIT_IPV6: u64 = 1 << 20;

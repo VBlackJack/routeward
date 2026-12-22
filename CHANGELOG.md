@@ -10,7 +10,18 @@ Format follows Keep a Changelog and RouteWard Calendar Versioning (`vYYYY.MMDD.N
 - Unknown programs with `unknownProcessAction` set to a proxy no longer switch to a direct connection after the TLS SNI or HTTP `Host` inspection because the default action is direct: only a rule that names the destination address can do that.
 - Dependencies: `serde_json` 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659).
 
+### Added
+- Home says only what is proven: a proxy counts as answering when your traffic or a test showed it less than 10 minutes ago. New states: proxy not seen recently, no app uses the proxy, traffic interception stopped while the engine runs, mode changed but not applied yet. With several proxies or a failover chain, the state follows the proxies that the rules really use, and names the one that is down.
+- **Restart protection** when the interception stopped, and a notice when protection runs in a daemon started outside the background service, with its process number and start time.
+- **Allow this address** for a blocked connection whose program is unknown, in Activity, in the blocked list and in the troubleshooter. A public address asks for a confirmation, because the rule applies to every program.
+- Diagnostics: optional `interceptionActive`, `proxyStatus`, `daemonHost`, `daemonPid`, `daemonStartedAtEpochMs` and `daemonVersion`. An older app or daemon ignores them.
+
 ### Fixed
+- A stop or a pause that arrived while protection was starting could leave the traffic interception on with no engine behind it, or bring protection back after a reboot. The choice of the user now wins, and it is saved before the engine stops.
+- Protection remembered from the last session gave up after one failed start, for example when a port was still in use. The daemon now tries again up to 5 times within 2 minutes.
+- Windows: a packet larger than the receive buffer stopped the whole interception. The buffer now holds the largest packet, and an oversized one is skipped.
+- Windows: child processes inherited the UDP sockets of the engine, which could keep its ports in use after a stop.
+- An application that kept a DNS answer longer than the Fake-IP lifetime was cut when it reconnected. Each connection now extends the mapping.
 - Local network cut by the kill switch: traffic whose program cannot be identified, such as Windows file sharing (SMB) sent by the kernel, now follows the address and domain rules, so the supplied local network rule and the "Router & Printers" pack apply to it. Direct is accepted only for a named destination, never for a port-only or catch-all rule.
 
 ### Changed

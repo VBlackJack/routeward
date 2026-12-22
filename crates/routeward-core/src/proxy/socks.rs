@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+use super::evidence::NegotiationTrace;
 use super::{ensure_safe_target_host, AsyncTunnelStream, ProxyConnector};
 use crate::config::{ProtocolConstants, ProxyNode};
 use crate::error::{
@@ -24,6 +25,8 @@ use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+/// SOCKS4 reply codes refusing the user: no identd to ask, or identd naming someone else.
+const SOCKS4_IDENTITY_REJECTED_CODES: [u8; 2] = [92, 93];
 const SOCKS4A_SENTINEL_IPV4: [u8; 4] = [0, 0, 0, 1];
 const MAX_SOCKS4A_DOMAIN_LEN: usize = 255;
 /// Maximum length of a SOCKS5 domain name (one length byte on the wire).
@@ -36,6 +39,19 @@ impl ProxyConnector {
         target_host: &str,
         target_port: u16,
         proto: &ProtocolConstants,
+    ) -> RouteWardResult<()> {
+        let mut trace = NegotiationTrace::default();
+        Self::negotiate_socks4_traced(stream, node, target_host, target_port, proto, &mut trace)
+            .await
+    }
+
+    pub(super) async fn negotiate_socks4_traced<S: AsyncTunnelStream>(
+        stream: &mut S,
+        node: &ProxyNode,
+        target_host: &str,
+        target_port: u16,
+        proto: &ProtocolConstants,
+        trace: &mut NegotiationTrace,
     ) -> RouteWardResult<()> {
         let clean_host = target_host
             .trim()
@@ -107,6 +123,7 @@ impl ProxyConnector {
             Some(IpAddr::V6(_)) => unreachable!(),
         }
 
+        trace.request_sent = true;
         stream.write_all(&req).await?;
         let mut resp = [0u8; 8];
         stream.read_exact(&mut resp).await?;
@@ -117,6 +134,8 @@ impl ProxyConnector {
             });
         }
         if resp[1] != proto.socks4_reply_granted {
+            trace.refusal_received = true;
+            trace.identity_rejected = SOCKS4_IDENTITY_REJECTED_CODES.contains(&resp[1]);
             return Err(RouteWardError::ProtocolHandshake {
                 key: ERR_KEY_HANDSHAKE_FAILED,
                 detail: format!("SOCKS4 request rejected with code {}", resp[1]),
@@ -132,6 +151,29 @@ impl ProxyConnector {
         target_port: u16,
         command: u8,
         proto: &ProtocolConstants,
+    ) -> RouteWardResult<Option<SocketAddr>> {
+        let mut trace = NegotiationTrace::default();
+        Self::negotiate_socks5_traced(
+            stream,
+            node,
+            target_host,
+            target_port,
+            command,
+            proto,
+            &mut trace,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn negotiate_socks5_traced<S: AsyncTunnelStream>(
+        stream: &mut S,
+        node: &ProxyNode,
+        target_host: &str,
+        target_port: u16,
+        command: u8,
+        proto: &ProtocolConstants,
+        trace: &mut NegotiationTrace,
     ) -> RouteWardResult<Option<SocketAddr>> {
         if IpAddr::from_str(target_host).is_err() {
             ensure_safe_target_host(target_host)?;
@@ -153,6 +195,7 @@ impl ProxyConnector {
             vec![proto.socks5_version, 1, proto.socks5_auth_none]
         };
 
+        trace.request_sent = true;
         stream.write_all(&greeting).await?;
 
         let mut choice = [0u8; 2];
@@ -208,11 +251,13 @@ impl ProxyConnector {
 
         let mut req = vec![proto.socks5_version, command, 0x00];
         Self::encode_socks5_address(&mut req, target_host, target_port, proto)?;
+        trace.answered = true;
         stream.write_all(&req).await?;
 
         let mut reply_head = [0u8; 4];
         stream.read_exact(&mut reply_head).await?;
         if reply_head[1] != proto.socks5_reply_succeeded {
+            trace.refusal_received = reply_head[0] == proto.socks5_version;
             if command == proto.socks5_cmd_udp_associate
                 && reply_head[1] == proto.socks5_reply_command_not_supported
             {

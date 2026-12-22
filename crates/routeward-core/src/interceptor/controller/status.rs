@@ -80,6 +80,9 @@ impl RouteWardController {
     }
 
     pub fn diagnostics(&self) -> SystemDiagnostics {
+        // Takes the profile lock itself: before the guard below.
+        let proxy_status = self.proxy_status_snapshot();
+        let host = self.daemon_host.as_deref();
         let prof = self.profile.read();
         let net = &self.constants.network;
         SystemDiagnostics {
@@ -95,6 +98,14 @@ impl RouteWardController {
             active_locale: self.i18n.get_locale(),
             paused_until_epoch_ms: self.paused_until_epoch_ms(),
             auto_start_error_key: self.auto_start_error_key(),
+            interception_active: self
+                .is_running()
+                .then(|| self.interceptor_backend.is_active()),
+            proxy_status: Some(proxy_status),
+            daemon_host: host.map(|h| h.kind),
+            daemon_pid: host.map(|h| h.pid),
+            daemon_started_at_epoch_ms: host.map(|h| h.started_at_epoch_ms),
+            daemon_version: host.map(|_| env!("CARGO_PKG_VERSION").to_string()),
         }
     }
 

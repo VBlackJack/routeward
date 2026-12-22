@@ -52,7 +52,20 @@ If an app or website stops loading while protection is active:
 
 - **Unblock in 1 click**: on the **Home** tab, click **App not working?** to list the latest blocked or failed connections and allow the affected app or website **Directly**.
 - **Pause briefly without forgetting**: use **Pause 15m** or **Pause 1h** on the **Home** tab; protection resumes automatically when the timer ends.
-- **Proxy outage alert**: if the Kill-Switch blocks traffic because your upstream proxy is unreachable, an alert banner offers 1-click **Pause 15m** or **Check Proxy**.
+- **Proxy outage alert**: when a proxy that your traffic uses stops responding, a banner says what happens to your apps. With the kill switch, they are cut and **Pause 15m** is offered. Without it, they connect directly with your real IP address and the first choice is to switch proxies.
+
+What the status on **Home** means:
+
+| Status | Meaning | What to do |
+|---|---|---|
+| Protected: your proxy responds | A proxy in use answered less than 10 minutes ago | Nothing |
+| Proxy seen some time ago | The proxy answered, but not in the last 10 minutes | **Check my proxy now** to be sure |
+| No app goes through your proxy | The proxy is ready, but no rule sends anything to it | Choose the apps to protect |
+| Your proxy is not responding | The last connection or test through it failed | Test it or switch proxies |
+| RouteWard is on but no longer filters traffic | The engine runs, but the traffic interception stopped | **Restart protection** |
+| Protection runs outside the background service | A daemon started by hand holds the protection; it keeps running after the window closes | Note the process number shown if you want to stop it |
+
+RouteWard learns whether a proxy answers from your own traffic and from the tests you start. It sends no periodic probe.
 - **Restore a clean baseline**: in **Settings**, click **Restore Default Settings**. RouteWard backs up your current profile automatically before resetting.
 
 ## 1. Windows Firewall and Reflected Inbound Packets (`TCP 10810`)
@@ -254,7 +267,7 @@ Restart the listed applications (or reload the page or reconnect the session) so
 - **Internet stops while RouteWard is minimized to the tray**: RouteWard displays a native Windows warning notification when the upstream proxy stops responding and the kill-switch protects your real IP. Right-click the colored tray icon and choose **Pause for 15 minutes** (or open RouteWard and switch to another proxy using **Make Primary**).
 - **A specific app or website stopped working**: Click **App not working?** on Home in Simple mode to allow that app or website directly in one click.
 - **A website exclusion rule seems ignored**: Check the **Where does a website go?** bar in **My Apps & Sites**. If a broader rule overrides it, RouteWard flags the rule with a 1-click **Move First** button.
-- **Home router (`192.168.x.x`) or Wi-Fi printer cannot be reached**: Enable the 1-click **Router & Printers (Local Network)** pack in **My Apps & Sites**.
+- **Home router (`192.168.x.x`), file share or Wi-Fi printer cannot be reached**: Enable the 1-click **Router & Printers (Local Network)** pack in **My Apps & Sites**. It also covers Windows file sharing, whose traffic comes from the system and not from an identifiable program. For a single device, use **Allow this address** in **Activity > Blocked**.
 
 ## 15. "Exit" Keeps Protecting in the Background
 

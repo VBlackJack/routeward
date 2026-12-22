@@ -22,7 +22,9 @@ mod maintenance;
 
 use crate::cli_args::{CliArgs, Commands};
 use crate::ctl::{execute_ctl_action, print_ctl_result, CtlRender};
-use crate::daemon_host::{handle_service_command, run_daemon_host, ShutdownSignals};
+use crate::daemon_host::{
+    command_line_host_kind, handle_service_command, run_daemon_host, ShutdownSignals,
+};
 use crate::maintenance::{
     run_cleanup, run_cleanup_all_users, run_cleanup_user, run_migrate_upgrade_state,
     run_purge_data, run_recover,
@@ -190,7 +192,15 @@ async fn async_main(args: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
         allow_sid,
     } = args.command
     {
-        return run_daemon_host(constants, &locale, duration_secs, &allow_sid, None).await;
+        return run_daemon_host(
+            constants,
+            &locale,
+            duration_secs,
+            &allow_sid,
+            None,
+            command_line_host_kind(),
+        )
+        .await;
     }
 
     if let Commands::Recover { pause_at_end } = args.command {

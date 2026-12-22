@@ -432,6 +432,8 @@ impl FakeIpEngine {
         self.subnet.contains(ip)
     }
 
+    /// Domain behind `ip`. A hit extends the mapping by the configured lifetime, so that an
+    /// application keeping a DNS answer longer than that lifetime can still reconnect.
     pub fn resolve_fake_ip(&self, ip: &Ipv4Addr) -> Option<String> {
         if !self.subnet.contains(ip) {
             return None;
@@ -446,6 +448,7 @@ impl FakeIpEngine {
                 return None;
             }
             rec.hits += 1;
+            rec.expires_at = now + chrono::Duration::seconds(self.ttl_seconds);
             rec.seq = self.access_seq.fetch_add(1, Ordering::Relaxed);
             return Some(domain);
         }
@@ -958,6 +961,45 @@ pub fn flush_os_dns_cache() -> Result<&'static str, String> {
 mod tests {
     use super::*;
     use crate::config::{ProfileConfig, SystemConstants};
+
+    #[test]
+    fn a_hit_extends_the_mapping_and_an_unused_one_still_expires() {
+        let constants = SystemConstants::load_embedded().unwrap();
+        let profile = ProfileConfig::load_embedded_default().unwrap();
+        let engine = FakeIpEngine::new(&profile.dns_config, &constants.dns);
+        let used = engine
+            .allocate_or_get("used.routeward.test")
+            .expect("allocate used");
+        let unused = engine
+            .allocate_or_get("unused.routeward.test")
+            .expect("allocate unused");
+        let set_expiry = |domain: &str, at: DateTime<Utc>| {
+            engine
+                .domain_to_record
+                .get_mut(domain)
+                .expect("record")
+                .expires_at = at;
+        };
+
+        let soon = Utc::now() + chrono::Duration::seconds(30);
+        set_expiry("used.routeward.test", soon);
+        assert!(engine.resolve_fake_ip(&used).is_some());
+        let extended = engine
+            .domain_to_record
+            .get("used.routeward.test")
+            .expect("record")
+            .expires_at;
+        let lifetime = chrono::Duration::seconds(engine.internal_ttl_seconds());
+        assert!(extended > soon && extended <= Utc::now() + lifetime);
+
+        set_expiry(
+            "unused.routeward.test",
+            Utc::now() - chrono::Duration::seconds(1),
+        );
+        engine.evict_expired();
+        assert!(engine.resolve_fake_ip(&unused).is_none());
+        assert!(engine.resolve_fake_ip(&used).is_some());
+    }
 
     #[test]
     fn allocates_and_reverse_resolves_fake_ip_with_5s_os_ttl_and_300s_internal_ttl() {

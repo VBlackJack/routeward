@@ -479,15 +479,15 @@ async fn dispatch_command(controller: &RouteWardController, req: IpcRequest) -> 
         IpcCommand::GetTelemetry => IpcResponse::success(id, &controller.telemetry.snapshot()),
         IpcCommand::ToggleEngine { start } => {
             // Backend start/stop (netsh, nft, WinDivert) and the state fsync block: run them on
-            // a blocking thread, in one closure so the choice is recorded right after.
+            // a blocking thread. A start is recorded once it succeeded, unless a stop or a pause
+            // came meanwhile; a stop is recorded before the engine stops.
             let ctrl = controller.clone();
             let outcome = run_blocking(move || {
                 if start {
-                    ctrl.start_protection()?;
+                    ctrl.start_protection_for_user()?;
                 } else {
-                    ctrl.stop_engine();
+                    ctrl.stop_protection();
                 }
-                ctrl.record_protection_choice(start);
                 Ok::<(), RouteWardError>(())
             })
             .await;

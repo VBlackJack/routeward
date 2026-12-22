@@ -15,6 +15,7 @@
  */
 
 use crate::config::{ProxyNode, ProxyProtocol, SystemConstants};
+use crate::proxy::evidence::{Destination, NoopObserver, ProxyObserver};
 use crate::proxy::{tls, AsyncTunnelStream, ProxyConnector};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -42,6 +43,16 @@ pub struct ProxyChecker;
 
 impl ProxyChecker {
     pub async fn test_proxy(node: &ProxyNode, constants: &SystemConstants) -> ProxyHealthReport {
+        Self::test_proxy_observed(node, constants, &NoopObserver).await
+    }
+
+    /// [`Self::test_proxy`] also reporting what the negotiation says about the proxy, which is
+    /// not the same as the report: a refusal of the test host proves the proxy works.
+    pub(crate) async fn test_proxy_observed(
+        node: &ProxyNode,
+        constants: &SystemConstants,
+        observer: &dyn ProxyObserver,
+    ) -> ProxyHealthReport {
         let probe_timeout = Duration::from_millis(constants.checker.probe_timeout_ms);
         let addr = ProxyConnector::format_host_port(&node.host, node.port);
         let start = Instant::now();
@@ -111,7 +122,8 @@ impl ProxyChecker {
 
         let tcp_latency = start.elapsed().as_millis().max(1) as u64;
 
-        let (handshake_ok, exit_ip) = Self::try_resolve_exit_ip(&mut stream, node, constants).await;
+        let (handshake_ok, exit_ip) =
+            Self::try_resolve_exit_ip(&mut stream, node, constants, observer).await;
         if !handshake_ok {
             return ProxyHealthReport {
                 proxy_id: node.id.clone(),
@@ -155,28 +167,30 @@ impl ProxyChecker {
         Self::fetch_exit_ip(&mut stream, chk, probe_timeout).await
     }
 
-    async fn try_resolve_exit_ip<S: AsyncTunnelStream>(
-        stream: &mut S,
+    async fn try_resolve_exit_ip(
+        stream: &mut Box<dyn AsyncTunnelStream>,
         node: &ProxyNode,
         constants: &SystemConstants,
+        observer: &dyn ProxyObserver,
     ) -> (bool, Option<String>) {
         let chk = &constants.checker;
         let probe_timeout = Duration::from_millis(chk.probe_timeout_ms);
 
-        let handshake = timeout(
+        let handshake = ProxyConnector::negotiate_hop_observed(
+            stream,
+            node,
+            None,
+            &chk.http_ip_echo_host,
+            chk.http_ip_echo_port,
             probe_timeout,
-            ProxyConnector::negotiate_hop(
-                stream,
-                node,
-                &chk.http_ip_echo_host,
-                chk.http_ip_echo_port,
-                &constants.protocols,
-            ),
+            &constants.protocols,
+            Destination::KnownHost,
+            observer,
         )
         .await;
 
         // Elapsed timeout and protocol/auth errors both mean the proxy is not usable.
-        if !matches!(handshake, Ok(Ok(_))) {
+        if handshake.is_err() {
             return (false, None);
         }
 

@@ -19,7 +19,7 @@ use routeward_core::config::security::load_or_init_secure_daemon_profile;
 use routeward_core::config::SystemConstants;
 use routeward_core::error::{RouteWardError, ERR_KEY_DAEMON_NOT_ELEVATED};
 use routeward_core::i18n::I18nRegistry;
-use routeward_core::interceptor::RouteWardController;
+use routeward_core::interceptor::{DaemonHostKind, RouteWardController};
 use routeward_core::ipc::{wait_for_shutdown_signal, DaemonIpcService};
 use routeward_core::pac::PacGenerator;
 use routeward_core::system::windows_service::{
@@ -30,6 +30,25 @@ use routeward_core::system::windows_service::{
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
+
+/// Set by systemd in the environment of the processes it starts.
+const SYSTEMD_INVOCATION_ENV: &str = "INVOCATION_ID";
+
+/// Kind of a daemon started by the `daemon` command; the Windows service has its own entry.
+pub(crate) fn command_line_host_kind() -> DaemonHostKind {
+    host_kind_for(
+        cfg!(target_os = "linux"),
+        std::env::var_os(SYSTEMD_INVOCATION_ENV).is_some(),
+    )
+}
+
+fn host_kind_for(linux: bool, started_by_systemd: bool) -> DaemonHostKind {
+    if linux && started_by_systemd {
+        DaemonHostKind::Service
+    } else {
+        DaemonHostKind::Process
+    }
+}
 
 pub(crate) struct ShutdownSignals {
     #[cfg(unix)]
@@ -82,6 +101,7 @@ pub(crate) async fn run_daemon_host(
     duration_secs: Option<u64>,
     allowed_sids: &[String],
     mut external_shutdown: Option<watch::Receiver<bool>>,
+    host_kind: DaemonHostKind,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let i18n = I18nRegistry::new(locale);
     if !RouteWardController::detect_admin_or_system() {
@@ -98,7 +118,8 @@ pub(crate) async fn run_daemon_host(
         Err(err) => return Err(err.into()),
     };
 
-    let controller = RouteWardController::new_daemon(constants, profile, locale);
+    let controller =
+        RouteWardController::new_daemon(constants, profile, locale).with_daemon_host(host_kind);
 
     let service = match DaemonIpcService::bind_with_allowed_sids(controller.clone(), allowed_sids) {
         Ok(svc) => svc,
@@ -151,6 +172,8 @@ pub(crate) async fn run_daemon_host(
     let _ = local_shutdown_tx.send(true);
     let _ = tokio::time::timeout(Duration::from_secs(5), &mut accept_handle).await;
     let _ = tokio::time::timeout(Duration::from_secs(2), &mut pac_handle).await;
+    // No retry of the automatic start may bring the engine back after this stop.
+    controller.shutdown_auto_start();
     if controller.is_running() {
         controller.stop_engine();
     }
@@ -179,12 +202,19 @@ pub(crate) fn handle_service_command(
                         })?;
                     let constants = SystemConstants::load_embedded()?;
                     rt.block_on(async move {
-                        run_daemon_host(constants, &svc_locale, None, &sids, Some(shutdown_notify))
-                            .await
-                            .map_err(|err| RouteWardError::DaemonError {
-                                key: routeward_core::error::ERR_KEY_DAEMON_IPC_ERROR,
-                                detail: err.to_string(),
-                            })
+                        run_daemon_host(
+                            constants,
+                            &svc_locale,
+                            None,
+                            &sids,
+                            Some(shutdown_notify),
+                            DaemonHostKind::Service,
+                        )
+                        .await
+                        .map_err(|err| RouteWardError::DaemonError {
+                            key: routeward_core::error::ERR_KEY_DAEMON_IPC_ERROR,
+                            detail: err.to_string(),
+                        })
                     })
                 }),
             )?;
@@ -250,5 +280,17 @@ pub(crate) fn handle_service_command(
             println!("{}", serde_json::to_string_pretty(&status)?);
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_systemd_start_on_linux_counts_as_a_service() {
+        assert_eq!(host_kind_for(true, true), DaemonHostKind::Service);
+        assert_eq!(host_kind_for(true, false), DaemonHostKind::Process);
+        assert_eq!(host_kind_for(false, true), DaemonHostKind::Process);
     }
 }

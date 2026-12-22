@@ -14,7 +14,9 @@
  * limitations under the License.
  */
 
-use super::decision::{should_reflect_direct_syn, NetworkPorts};
+use super::decision::{
+    recv_failure_action, should_reflect_direct_syn, NetworkPorts, RecvFailureAction,
+};
 use super::family::{FlowMeta, TcpFlowMeta, UdpFlowMeta};
 use super::fragments::{
     decide_first_udp_fragment, decide_orphan_fragment, first_fragment_is_dns_query,
@@ -1483,6 +1485,7 @@ impl WinDivertInterceptor {
                 relay_port,
             };
             let mut packet_buf = vec![0u8; PACKET_BUFFER_SIZE];
+            let mut failures_in_a_row: u32 = 0;
 
             while ctx.active_net.load(Ordering::Relaxed) {
                 let mut recv_len: u32 = 0;
@@ -1497,21 +1500,41 @@ impl WinDivertInterceptor {
                     )
                 };
                 if ok == 0 {
+                    // Read at once: any later call may overwrite it.
+                    let win32_error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
                     // A closed handle is expected on shutdown and when a live reload replaced this
-                    // handle; any other failure leaves the interceptor blind, so report it and
-                    // clear the active flag so the rest of the engine sees the interceptor stop.
+                    // handle.
                     let replaced =
                         ctx.shared_net_handle.load(Ordering::Acquire) != recv_handle_usize;
-                    if ctx.active_net.load(Ordering::Relaxed) && !replaced {
-                        ctx.ctrl_net.telemetry.push_log(
-                            LogLevel::Error,
-                            COMPONENT_WINDIVERT,
-                            "WinDivertRecv failed on the network handle; packet interception has stopped".to_string(),
-                        );
-                        ctx.active_net.store(false, Ordering::SeqCst);
+                    if !ctx.active_net.load(Ordering::Relaxed) || replaced {
+                        break;
                     }
+                    failures_in_a_row = failures_in_a_row.saturating_add(1);
+                    if recv_failure_action(win32_error, failures_in_a_row)
+                        == RecvFailureAction::SkipPacket
+                    {
+                        ctx.ctrl_net.push_rate_limited_warn(
+                            "windivert_oversized_packet",
+                            COMPONENT_WINDIVERT,
+                            format!(
+                                "WinDivertRecv lost a packet larger than the receive buffer (Win32 error {win32_error})"
+                            ),
+                        );
+                        continue;
+                    }
+                    // Any other failure leaves the interceptor blind, so report it and clear the
+                    // active flag so the rest of the engine sees the interceptor stop.
+                    ctx.ctrl_net.telemetry.push_log(
+                        LogLevel::Error,
+                        COMPONENT_WINDIVERT,
+                        format!(
+                            "WinDivertRecv failed on the network handle (Win32 error {win32_error}); packet interception has stopped"
+                        ),
+                    );
+                    ctx.active_net.store(false, Ordering::SeqCst);
                     break;
                 }
+                failures_in_a_row = 0;
 
                 let pkt_len = recv_len as usize;
                 let packet = &mut packet_buf[..pkt_len];
