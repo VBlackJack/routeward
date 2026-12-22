@@ -16,14 +16,14 @@
 
 use super::*;
 
-/// Fallback Fake-IP network (RFC 2544 benchmarking range) used by the legacy builders.
-pub(super) const LEGACY_FAKE_IP_CIDR: &str = "198.18.0.0/15";
+/// Fallback Fake-IP network (RFC 2544 benchmarking range) used when none is configured.
+pub(super) const DEFAULT_FAKE_IP_CIDR: &str = "198.18.0.0/15";
 
-/// Parses [`LEGACY_FAKE_IP_CIDR`] into an [`Ipv4Net`].
+/// Parses [`DEFAULT_FAKE_IP_CIDR`] into an [`Ipv4Net`].
 pub(crate) fn default_fake_ip_net() -> Ipv4Net {
-    LEGACY_FAKE_IP_CIDR
+    DEFAULT_FAKE_IP_CIDR
         .parse()
-        .expect("LEGACY_FAKE_IP_CIDR is a valid IPv4 CIDR")
+        .expect("DEFAULT_FAKE_IP_CIDR is a valid IPv4 CIDR")
 }
 
 /// Declares the two user id sets of the exempt DNS server processes inside a table.
