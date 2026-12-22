@@ -93,6 +93,8 @@ export const UI_CONFIG = {
   } as const,
   /** Name the engine gives the implicit fallback rule; shown through a localized label. */
   ENGINE_DEFAULT_RULE_NAME: 'Default Profile Policy',
+  /** Prefix of the technical rule names of the engine's own security decisions. */
+  ENGINE_POLICY_RULE_PREFIX: 'SecurityPolicy:',
   /** Process used by the Simple site tester to evaluate a website. */
   SITE_TESTER_PROCESS: 'msedge.exe',
   /** Value of the OS name reported by the daemon on Windows. */
@@ -124,6 +126,20 @@ export const UI_CONFIG = {
   OUTAGE_PAUSE_MINUTES: 15,
   /** A pause that ended up to this long before now (ms) counts as having run its course. */
   PAUSE_RESUME_TOAST_TOLERANCE_MS: 5000,
+  /** Age up to which evidence about a proxy (test or real traffic) describes the present. */
+  PROXY_EVIDENCE_FRESH_MS: 10 * 60 * 1000,
+  /** How often the protection status is re-rendered so that ageing evidence shows by itself. */
+  /** The daemon rounds the time of its proxy evidence down to this step. */
+  PROXY_EVIDENCE_GRANULARITY_MS: 60000,
+  /** How long a stopped interception must last before the status reports it. */
+  INTERCEPTION_STOPPED_GRACE_MS: 3000,
+  HEALTH_REFRESH_TICK_MS: 30_000,
+  /** Process names the daemon uses when it could not identify the program. */
+  UNIDENTIFIED_PROCESS_NAMES: ['unknown', 'system'] as readonly string[],
+  /** Path the daemon gives a program it only knows by its process number. */
+  PID_PATH_PREFIX: 'pid:',
+  /** Path of the Windows kernel process (PID 4), which sends file sharing traffic. */
+  WINDOWS_SYSTEM_PROCESS_PATH: 'pid:4',
   /** Delay between two refreshes of the pause countdown (milliseconds). */
   PAUSE_COUNTDOWN_TICK_MS: 1000,
   /** Quick temporary pause durations (in minutes) shown in Simple mode. */

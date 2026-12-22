@@ -19,7 +19,8 @@ import { useTranslation } from 'react-i18next';
 import { Info, RefreshCw, ShieldAlert, Stethoscope } from 'lucide-react';
 import { describeBlockReason, isProxyOutageReason } from '../services/blockReason';
 import { formatLogTime } from '../services/format';
-import { getFriendlyAppName, localizeEngineRuleName } from '../services/friendly';
+import { localizeEngineRuleName } from '../services/friendly';
+import { getProgramName, isUnidentifiedProgram } from '../services/programIdentity';
 import {
   listUnblockOptions,
   UnblockDuration,
@@ -78,6 +79,7 @@ export function applyBlockedFocus(
 interface AppGroup {
   key: string;
   processName: string;
+  processPath: string;
   total: number;
   sites: BlockedSummaryEntry[];
 }
@@ -97,10 +99,14 @@ function entryKey(entry: BlockedSummaryEntry): string {
 export function groupBlockedEntries(entries: BlockedSummaryEntry[]): AppGroup[] {
   const map = new Map<string, AppGroup>();
   for (const entry of entries) {
-    const key = entry.processName.toLowerCase();
+    // All the records of an unidentified program share one heading, whatever raw name they carry.
+    const key = isUnidentifiedProgram(entry.processName, entry.processPath)
+      ? `unidentified:${(entry.processPath ?? '').toLowerCase()}`
+      : entry.processName.toLowerCase();
     const group = map.get(key) ?? {
       key,
       processName: entry.processName,
+      processPath: entry.processPath,
       total: 0,
       sites: []
     };
@@ -198,7 +204,7 @@ export const BlockedView: React.FC<BlockedViewProps> = ({
       ) : (
         <div className="space-y-3">
           {groups.map((group) => {
-            const friendly = getFriendlyAppName(group.processName);
+            const friendly = getProgramName(group.processName, group.processPath, t);
             return (
               <section
                 key={group.key}
@@ -219,6 +225,11 @@ export const BlockedView: React.FC<BlockedViewProps> = ({
                     {t('blocked.row.count', { count: group.total })}
                   </span>
                 </header>
+                {isUnidentifiedProgram(group.processName, group.processPath) && (
+                  <p className="text-xs text-tf-secondary">
+                    {t('programs.unidentified.explain')}
+                  </p>
+                )}
                 <ul className="space-y-3">
                   {group.sites.map((entry) => {
                     const key = entryKey(entry);
@@ -244,7 +255,7 @@ export const BlockedView: React.FC<BlockedViewProps> = ({
                         className="space-y-2 border-t border-tf-border pt-3 first:border-t-0 first:pt-0"
                       >
                         <div className="flex flex-wrap items-start justify-between gap-3">
-                          <div className="min-w-0 space-y-1">
+                          <div className="min-w-0 flex-1 basis-64 space-y-1">
                             <div className="break-all font-mono text-xs font-semibold text-tf-primary">
                               {entry.destination}:{entry.targetPort}
                             </div>

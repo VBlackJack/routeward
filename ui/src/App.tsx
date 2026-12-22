@@ -19,14 +19,25 @@ import { useTranslation } from 'react-i18next';
 import { UI_CONFIG } from './config/constants';
 import { routewardClient } from './services/ipc';
 import { useThemeForge } from './theme/ThemeForgeContext';
-import { InterceptionMode } from './types/routeward';
+import { InterceptionMode, TrackedConnection } from './types/routeward';
 import { getFriendlyAppName, slugifyRuleKey } from './services/friendly';
 import {
   computeProtectionHealth,
-  formatPauseEnd,
-  PROTECTION_HEALTH_TEXTS,
+  isRecentProxyFailure,
+  protectionHealthTexts,
+  protectionHealthParams,
+  resolveProxyEvidence,
   resolveProxyReachability
 } from './services/protectionHealth';
+import {
+  connectionDestination,
+  destinationCriteria,
+  isLocalDestination
+} from './services/destination';
+import { mainProxy } from './services/proxyTargets';
+import { useInterceptionStatus } from './services/useInterceptionStatus';
+import { isUnidentifiedProgram } from './services/programIdentity';
+import { useTicker } from './services/useTicker';
 import {
   LiveConnectionsView,
   LiveDashboardView,
@@ -43,7 +54,10 @@ import { AppHeader } from './components/AppHeader';
 import {
   AutoStartErrorBanner,
   DaemonDisconnectedBanner,
+  InterceptionStoppedBanner,
+  ModeRestartBanner,
   NotElevatedBanner,
+  ProcessDaemonBanner,
   ProxyOutageBanner,
   ServiceNoticeBanner
 } from './components/AppBanners';
@@ -104,7 +118,24 @@ export const App: React.FC = () => {
   // Only derived scalars live here; the live slices are read by the views that show them.
   const blockedCount = useRouteWardBlockedCount();
   const fakeIpCount = useRouteWardFakeIpCount();
-  const recentKillSwitchFailure = useRouteWardRecentKillSwitchFailure();
+  const traffic = {
+    rules: profile.rules,
+    defaultAction: profile.defaultAction,
+    proxies: profile.proxies,
+    chains: profile.chains
+  };
+  const activePrimaryProxy = mainProxy(traffic, Date.now());
+  const recentKillSwitchFailure = useRouteWardRecentKillSwitchFailure(
+    activePrimaryProxy?.id ?? null
+  );
+  // The age of the proxy evidence changes the status without any new data.
+  useTicker(UI_CONFIG.HEALTH_REFRESH_TICK_MS);
+  /** Connection whose address waits for a confirmation before being allowed. */
+  const [pendingAllow, setPendingAllow] = useState<TrackedConnection | null>(null);
+  /** Process number of the daemon whose "outside the service" notice was dismissed. */
+  const [dismissedDaemonNotice, setDismissedDaemonNotice] = useState<
+    number | null | undefined
+  >(undefined);
 
   const { handleSetLanguage, handleToggleLanguage } = useLocaleSync({ i18n });
   const {
@@ -136,6 +167,7 @@ export const App: React.FC = () => {
     handleStartAndEnableProtection,
     handleStartFromHome,
     handleToggleEngine,
+    handleRestartProtection,
     handleTemporaryPause
   } = useEngineControl({
     t,
@@ -199,13 +231,12 @@ export const App: React.FC = () => {
   });
 
   const {
-    unreachableProxyIds,
-    reachableProxyIds,
-    proxyOutageDetected,
-    setProxyOutageDetected,
+    proxyTests,
     outageDismissedForKey,
     setOutageDismissedForKey,
     recordProxyTestReport,
+    forgetProxyTest,
+    printOf,
     testAndRecordProxy,
     testAddedProxies,
     handleToggleSimpleFailover,
@@ -227,6 +258,7 @@ export const App: React.FC = () => {
     name: string;
     processPatterns: string[];
     domainPatterns: string[];
+    ipCidrs?: string[];
     toastKey: string;
     subject: string;
   }) => {
@@ -240,7 +272,7 @@ export const App: React.FC = () => {
           priority: UI_CONFIG.TROUBLESHOOT_RULE_PRIORITY,
           processPatterns: params.processPatterns,
           domainPatterns: params.domainPatterns,
-          ipCidrs: [],
+          ipCidrs: params.ipCidrs ?? [],
           portRanges: [],
           protocol: 'any',
           action: { type: 'direct' }
@@ -263,8 +295,35 @@ export const App: React.FC = () => {
     );
   };
 
+  /** "Allow this site / address" from the troubleshooter and the activity list. */
+  const applyAllowDestination = (conn: TrackedConnection) => {
+    const destination = connectionDestination(conn, diagnostics.fakeIpCidr);
+    allowDirect({
+      id: `rule-unblock-site-${slugifyRuleKey(destination)}`,
+      name: t('troubleshoot.rules.site_direct', { name: destination }),
+      processPatterns: [],
+      ...destinationCriteria(destination),
+      // For an unidentified program only the saved rule, and its reach, are certain.
+      toastKey: isUnidentifiedProgram(conn.processName, conn.processPath)
+        ? 'programs.unidentified.toast_saved'
+        : 'troubleshoot.toast.site_allowed',
+      subject: destination
+    });
+  };
+
+  /** Without a program the rule opens to every one: a public address is confirmed first. */
+  const allowDestination = (conn: TrackedConnection) => {
+    if (
+      isUnidentifiedProgram(conn.processName, conn.processPath) &&
+      !isLocalDestination(connectionDestination(conn, diagnostics.fakeIpCidr))
+    ) {
+      setPendingAllow(conn);
+      return;
+    }
+    applyAllowDestination(conn);
+  };
+
   const isEngineRunning = diagnostics.daemonConnected && diagnostics.running;
-  const activePrimaryProxy = profile.proxies.find((p) => p.enabled) ?? null;
 
   const {
     activitySubtab,
@@ -290,7 +349,6 @@ export const App: React.FC = () => {
     t,
     activeTab,
     setActiveTab,
-    setProxyOutageDetected,
     testAndRecordProxy,
     handleTemporaryPause,
     pushToast
@@ -330,42 +388,72 @@ export const App: React.FC = () => {
     notify: pushToast,
     onError: (err) => pushErrorToast(err)
   });
+  const nowMs = Date.now();
+  const interception = useInterceptionStatus(diagnostics, togglingEngine || startingDaemon);
+  const primaryTest = activePrimaryProxy ? proxyTests[activePrimaryProxy.id] : undefined;
+  // Only read by the health model when the daemon reports no proxy status (older daemon).
+  const legacyFailure = isRecentProxyFailure(
+    recentKillSwitchFailure,
+    activePrimaryProxy,
+    primaryTest,
+    nowMs
+  );
   const proxyReachability = resolveProxyReachability(
     activePrimaryProxy,
-    unreachableProxyIds,
-    reachableProxyIds,
-    proxyOutageDetected
+    primaryTest?.reachable === false && activePrimaryProxy ? [activePrimaryProxy.id] : [],
+    primaryTest?.reachable && activePrimaryProxy ? [activePrimaryProxy.id] : [],
+    legacyFailure
   );
   const health = computeProtectionHealth({
     diagnostics,
     primaryProxy: activePrimaryProxy,
-    proxyReachability
+    proxyReachability,
+    uiEvidence: primaryTest,
+    uiTests: proxyTests,
+    traffic,
+    reportInterceptionStopped: interception.reportInterceptionStopped,
+    killSwitchEnabled: securityPolicy.killSwitchEnabled,
+    nowMs
   });
-  const healthTexts = PROTECTION_HEALTH_TEXTS[health.state];
-  const healthTime =
-    health.pausedUntilEpochMs !== null
-      ? formatPauseEnd(health.pausedUntilEpochMs, i18n.language)
-      : '';
+  const proxyChecks = diagnostics.proxyStatus
+    ? Object.fromEntries(
+        profile.proxies.map((p) => [
+          p.id,
+          resolveProxyEvidence(p.id, diagnostics.proxyStatus ?? [], proxyTests[p.id], nowMs)
+        ])
+      )
+    : undefined;
+  const healthTexts = protectionHealthTexts(health);
+  const healthParams = protectionHealthParams(health, i18n.language, nowMs);
+  /** Proxies marked as not responding on the proxy screen. */
+  const unreachableProxyIds = profile.proxies
+    .filter((p) =>
+      diagnostics.proxyStatus
+        ? resolveProxyEvidence(p.id, diagnostics.proxyStatus, proxyTests[p.id], nowMs)
+            .check === 'fresh_down'
+        : proxyTests[p.id]?.reachable === false
+    )
+    .map((p) => p.id);
 
-  // A different primary proxy starts with a clean slate: the old outage no longer applies.
-  const primaryProxyId = activePrimaryProxy?.id ?? null;
+  // A different primary proxy, or an outage that ended, starts with a clean slate.
+  const primaryProxyId = health.focusProxyId;
+  const proxyDown = health.state === 'active_proxy_unreachable';
   useEffect(() => {
-    setProxyOutageDetected(false);
     setOutageDismissedForKey(null);
-  }, [primaryProxyId]);
-  const outageKey =
-    proxyOutageDetected && activePrimaryProxy
-      ? `probe:${activePrimaryProxy.id}`
-      : recentKillSwitchFailure
-        ? `conn:${recentKillSwitchFailure.id}`
-        : null;
+  }, [primaryProxyId, proxyDown]);
+  const outageKey = !proxyDown
+    ? null
+    : health.proxyCheck === null && legacyFailure
+      ? `conn:${recentKillSwitchFailure?.id}`
+      : `probe:${primaryProxyId}`;
   const showProxyOutageBanner =
-    isEngineRunning &&
-    Boolean(activePrimaryProxy) &&
-    Boolean(outageKey) &&
-    outageKey !== outageDismissedForKey;
+    Boolean(outageKey) && outageKey !== outageDismissedForKey;
+  const showDaemonNotice =
+    diagnostics.daemonConnected &&
+    diagnostics.daemonHost === 'process' &&
+    dismissedDaemonNotice !== (diagnostics.daemonPid ?? null);
 
-  const statusPillText = t(healthTexts.pill, { time: healthTime });
+  const statusPillText = t(healthTexts.pill, healthParams);
 
   return (
     <div
@@ -433,10 +521,29 @@ export const App: React.FC = () => {
             setOutageDismissedForKey(outageKey);
           }}
           onCheckProxy={() => setActiveTab('proxy')}
-          onDismiss={() => {
-            setOutageDismissedForKey(outageKey);
-            setProxyOutageDetected(false);
-          }}
+          onDismiss={() => setOutageDismissedForKey(outageKey)}
+        />
+      )}
+
+      {health.state === 'active_interception_stopped' && activeTab !== 'home' && (
+        <InterceptionStoppedBanner
+          busy={togglingEngine}
+          onRestart={() => void handleRestartProtection()}
+        />
+      )}
+
+      {interception.restartPending && (
+        <ModeRestartBanner
+          busy={togglingEngine}
+          onRestart={() => void handleRestartProtection()}
+        />
+      )}
+
+      {showDaemonNotice && (
+        <ProcessDaemonBanner
+          pid={diagnostics.daemonPid ?? null}
+          startedAtEpochMs={diagnostics.daemonStartedAtEpochMs ?? null}
+          onDismiss={() => setDismissedDaemonNotice(diagnostics.daemonPid ?? null)}
         />
       )}
 
@@ -465,22 +572,21 @@ export const App: React.FC = () => {
               void handleToggleEngine(!isEngineRunning);
             }}
             onTemporaryPause={handleTemporaryPause}
+            onRestartProtection={() => void handleRestartProtection()}
             onStartAndEnableProtection={handleStartFromHome}
             onApplyUseCase={handleApplyUseCase}
             onTestPrimaryProxy={async (proxyId) => {
               try {
+                const print = printOf(proxyId);
                 const report = await routewardClient.testProxy(proxyId);
-                recordProxyTestReport(proxyId, report);
+                recordProxyTestReport(proxyId, report, print);
                 if (report?.reachable) {
-                  setProxyOutageDetected(false);
                   pushToast(t('app.toast.proxy.tested'), 'success');
                 } else {
-                  setProxyOutageDetected(true);
                   pushToast(t('app.toast.proxy.unreachable'), 'error');
                 }
                 return report;
               } catch (err) {
-                setProxyOutageDetected(true);
                 pushErrorToast(err);
                 return null;
               }
@@ -586,14 +692,16 @@ export const App: React.FC = () => {
             chains={profile.chains}
             rules={profile.rules}
             unreachableProxyIds={unreachableProxyIds}
+            proxyChecks={proxyChecks}
             experienceMode={experienceMode}
             onDetectExistingProxies={() =>
               routewardClient.detectExistingProxiesStrict()
             }
             onTestProxy={async (id) => {
               try {
+                const print = printOf(id);
                 const report = await routewardClient.testProxy(id);
-                recordProxyTestReport(id, report);
+                recordProxyTestReport(id, report, print);
                 if (report?.reachable) {
                   pushToast(t('app.toast.proxy.tested'), 'success');
                 } else {
@@ -616,6 +724,9 @@ export const App: React.FC = () => {
             }}
             onAddProxy={(node) => {
               const isNewProxy = !profile.proxies.some((p) => p.id === node.id);
+              if (node.auth?.password) {
+                forgetProxyTest(node.id);
+              }
               runMutation(
                 () => routewardClient.upsertProxy(node),
                 () => {
@@ -703,6 +814,8 @@ export const App: React.FC = () => {
             rules={profile.rules}
             experienceMode={experienceMode}
             engineRunning={isEngineRunning}
+            onAllowAddress={allowDestination}
+            fakeIpCidr={diagnostics.fakeIpCidr}
             onEnableProtection={() => {
               if (diagnostics.daemonConnected) {
                 void handleToggleEngine(true);
@@ -830,7 +943,9 @@ export const App: React.FC = () => {
       {/* Persistent Technical Status Bar (Expert Mode only) */}
       {experienceMode === 'expert' && (
         <AppStatusBar
-          isEngineRunning={isEngineRunning}
+          isEngineRunning={
+            isEngineRunning && health.state !== 'active_interception_stopped'
+          }
           relayTcpEndpoint={diagnostics.relayTcpEndpoint}
           fakeIpCidr={diagnostics.fakeIpCidr}
           fakeIpCount={fakeIpCount}
@@ -856,11 +971,11 @@ export const App: React.FC = () => {
 
       {showTroubleshootModal && (
         <LiveTroubleshootModal
+          fakeIpCidr={diagnostics.fakeIpCidr}
           health={health}
           onTestProxy={() => {
             if (activePrimaryProxy) {
               void testAndRecordProxy(activePrimaryProxy.id).then((report) => {
-                setProxyOutageDetected(!report?.reachable);
                 pushToast(
                   report?.reachable
                     ? t('app.toast.proxy.tested')
@@ -889,17 +1004,7 @@ export const App: React.FC = () => {
               subject: name
             });
           }}
-          onAllowSiteDirect={(conn) => {
-            const domain = conn.resolvedDomain || conn.targetHost;
-            allowDirect({
-              id: `rule-unblock-site-${slugifyRuleKey(domain)}`,
-              name: t('troubleshoot.rules.site_direct', { name: domain }),
-              processPatterns: [],
-              domainPatterns: [domain],
-              toastKey: 'troubleshoot.toast.site_allowed',
-              subject: domain
-            });
-          }}
+          onAllowSiteDirect={allowDestination}
           onClose={() => setShowTroubleshootModal(false)}
         />
       )}
@@ -987,6 +1092,22 @@ export const App: React.FC = () => {
         />
       )}
 
+      {pendingAllow && (
+        <ConfirmApplyModal
+          title={t('programs.unidentified.confirm_title')}
+          intro={t('programs.unidentified.confirm_intro', {
+            name: connectionDestination(pendingAllow, diagnostics.fakeIpCidr)
+          })}
+          changes={[]}
+          onConfirm={() => {
+            const confirmed = pendingAllow;
+            setPendingAllow(null);
+            applyAllowDestination(confirmed);
+          }}
+          onCancel={() => setPendingAllow(null)}
+        />
+      )}
+
       {showLauncherModal && (
         <ProcessLauncherModal
           relayEndpoint={diagnostics.relayTcpEndpoint}
@@ -1015,7 +1136,10 @@ export const App: React.FC = () => {
           }}
           onTestAllProxies={async () => {
             try {
-              await routewardClient.testAllProxies();
+              const reports = await routewardClient.testAllProxies();
+              reports?.forEach((report) =>
+                recordProxyTestReport(report.proxyId, report)
+              );
               pushToast(t('app.toast.proxy.tested'));
             } catch (err) {
               pushErrorToast(err);

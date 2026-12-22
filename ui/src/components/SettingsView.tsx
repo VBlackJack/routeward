@@ -55,6 +55,7 @@ import {
 } from '../types/routeward';
 import { DnsView } from './DnsView';
 import { HelpTooltip } from './HelpTooltip';
+import { formatStartDate } from '../services/format';
 import { LogsJump } from '../services/logQuery';
 import { LogsView } from './LogsView';
 import { ExperienceMode } from './QuickSetupWizardModal';
@@ -154,7 +155,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   networkProfileRules = {},
   onSetNetworkProfileRule
 }) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [diagSubtab, setDiagSubtab] = useState<DiagnosticSubtab>('overview');
   const [showSimpleDiagnostics, setShowSimpleDiagnostics] = useState(false);
@@ -172,6 +173,39 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setDiagSubtab(diagnosticsRequest.tab);
     setShowSimpleDiagnostics(true);
   }, [diagnosticsRequest]);
+
+  // Only what the daemon reported: an older one says nothing about itself.
+  const daemonIdentity: Array<{ label: string; value: string | number }> = [];
+  if (diagnostics.daemonConnected) {
+    if (diagnostics.daemonHost) {
+      daemonIdentity.push({
+        label: 'settings.diagnostics.daemon_host_label',
+        value: t(
+          diagnostics.daemonHost === 'service'
+            ? 'settings.diagnostics.daemon_host_service'
+            : 'settings.diagnostics.daemon_host_process'
+        )
+      });
+    }
+    if (typeof diagnostics.daemonPid === 'number') {
+      daemonIdentity.push({
+        label: 'settings.diagnostics.daemon_pid_label',
+        value: diagnostics.daemonPid
+      });
+    }
+    if (typeof diagnostics.daemonStartedAtEpochMs === 'number') {
+      daemonIdentity.push({
+        label: 'settings.diagnostics.daemon_started_label',
+        value: formatStartDate(diagnostics.daemonStartedAtEpochMs, i18n.language)
+      });
+    }
+    if (diagnostics.daemonVersion) {
+      daemonIdentity.push({
+        label: 'settings.diagnostics.daemon_version_label',
+        value: diagnostics.daemonVersion
+      });
+    }
+  }
 
   const allShieldsActive =
     securityPolicy.killSwitchEnabled &&
@@ -1105,6 +1139,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     {diagnostics.dnsEndpoint}
                   </div>
                 </div>
+                {daemonIdentity.map((item) => (
+                  <div key={item.label} className="tf-surface-alt p-3">
+                    <div className="text-[11px] uppercase text-tf-secondary">
+                      {t(item.label)}
+                    </div>
+                    <div className="mt-1 font-mono text-sm font-bold text-tf-primary">
+                      {item.value}
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
 

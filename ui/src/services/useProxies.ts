@@ -14,9 +14,9 @@
  * limitations under the License.
  */
 
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { UI_CONFIG } from '../config/constants';
-import type { ProfileConfig, ProxyChain } from '../types/routeward';
+import type { ProfileConfig, ProxyChain, ProxyNode } from '../types/routeward';
 import type {
   AppTranslate,
   PushErrorToast,
@@ -30,6 +30,28 @@ import {
   planProxyRemoval
 } from './friendly';
 import { routewardClient } from './ipc';
+import type { ProxyEvidence } from './protectionHealth';
+
+/** Everything a test result depends on: a change to any of it makes the result worthless. */
+export function proxyTestPrint(profileId: string, node: ProxyNode | undefined): string {
+  return JSON.stringify(
+    node
+      ? [
+          profileId,
+          node.host,
+          node.port,
+          node.protocol,
+          node.tls,
+          node.tlsSkipVerify ?? false,
+          node.sni,
+          node.auth?.username ?? null,
+          node.auth?.hasPassword ?? false
+        ]
+      : [profileId]
+  );
+}
+
+type ProxyTest = ProxyEvidence & { print: string };
 
 interface UseProxiesParams {
   t: AppTranslate;
@@ -40,37 +62,71 @@ interface UseProxiesParams {
   runMutation: RunMutation;
 }
 
-/** Proxy reachability and outage flags, plus the proxy and failover actions built on them. */
+/** Dated proxy test results and the outage banner dismissal, plus the proxy and failover actions built on them. */
 export const useProxies = (params: UseProxiesParams) => {
   const { t, daemonConnected, profile, pushToast, pushErrorToast, runMutation } =
     params;
   const [outageDismissedForKey, setOutageDismissedForKey] = useState<string | null>(
     null
   );
-  const [proxyOutageDetected, setProxyOutageDetected] = useState(false);
+  /** Last test of each proxy made from this window, dated so that it can age. */
+  const [storedTests, setProxyTests] = useState<Record<string, ProxyTest>>({});
 
-  const [unreachableProxyIds, setUnreachableProxyIds] = useState<string[]>([]);
-  const [reachableProxyIds, setReachableProxyIds] = useState<string[]>([]);
+  const printOf = (proxyId: string) => {
+    const current = routewardClient.getProfile();
+    return proxyTestPrint(
+      current.profileId,
+      current.proxies.find((p) => p.id === proxyId)
+    );
+  };
 
-  /** Remembers which proxies failed their last test (the daemon keeps no failure flag). */
-  const recordProxyTestReport = (
-    proxyId: string,
-    report: { reachable: boolean } | null
-  ) => {
-    if (!report) return;
-    setUnreachableProxyIds((prev) => {
-      const without = prev.filter((id) => id !== proxyId);
-      return report.reachable ? without : [...without, proxyId];
+  const isCurrent = (proxyId: string, test: ProxyTest) =>
+    test.print ===
+    proxyTestPrint(
+      profile.profileId,
+      profile.proxies.find((p) => p.id === proxyId)
+    );
+  const proxyTests = useMemo<Record<string, ProxyEvidence>>(
+    () =>
+      Object.fromEntries(
+        Object.entries(storedTests).filter(([id, test]) => isCurrent(id, test))
+      ),
+    [storedTests, profile]
+  );
+  // Forgotten for good: going back to earlier settings does not bring a result back.
+  useEffect(() => {
+    setProxyTests((prev) => {
+      const kept = Object.entries(prev).filter(([id, test]) => isCurrent(id, test));
+      return kept.length === Object.keys(prev).length ? prev : Object.fromEntries(kept);
     });
-    setReachableProxyIds((prev) => {
-      const without = prev.filter((id) => id !== proxyId);
-      return report.reachable ? [...without, proxyId] : without;
+  }, [profile]);
+
+  /** Drops the result of a proxy whose change cannot be seen here, such as a new password. */
+  const forgetProxyTest = (proxyId: string) => {
+    setProxyTests((prev) => {
+      const next = { ...prev };
+      delete next[proxyId];
+      return next;
     });
   };
 
+  /** `print` is the one taken when the test started. */
+  const recordProxyTestReport = (
+    proxyId: string,
+    report: { reachable: boolean } | null,
+    print: string = printOf(proxyId)
+  ) => {
+    if (!report) return;
+    setProxyTests((prev) => ({
+      ...prev,
+      [proxyId]: { reachable: report.reachable, checkedAtEpochMs: Date.now(), print }
+    }));
+  };
+
   const testAndRecordProxy = async (proxyId: string) => {
+    const print = printOf(proxyId);
     const report = await routewardClient.testProxy(proxyId).catch(() => null);
-    recordProxyTestReport(proxyId, report);
+    recordProxyTestReport(proxyId, report, print);
     return report;
   };
 
@@ -157,7 +213,7 @@ export const useProxies = (params: UseProxiesParams) => {
         await routewardClient.removeChain(removedFailoverChain.id);
       }
       await routewardClient.removeProxy(proxyId);
-      setUnreachableProxyIds((prev) => prev.filter((id) => id !== proxyId));
+      forgetProxyTest(proxyId);
 
       let message = t('app.toast.proxy.deleted');
       if (plan.newPrimary && plan.affectedRules.length > 0) {
@@ -281,13 +337,12 @@ export const useProxies = (params: UseProxiesParams) => {
   };
 
   return {
-    unreachableProxyIds,
-    reachableProxyIds,
-    proxyOutageDetected,
-    setProxyOutageDetected,
+    proxyTests,
     outageDismissedForKey,
     setOutageDismissedForKey,
     recordProxyTestReport,
+    forgetProxyTest,
+    printOf,
     testAndRecordProxy,
     testAddedProxies,
     handleToggleSimpleFailover,

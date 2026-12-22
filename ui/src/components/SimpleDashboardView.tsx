@@ -35,12 +35,12 @@ import {
   Terminal,
   X
 } from 'lucide-react';
-import { formatBytes } from '../services/format';
+import { formatBytes, formatRelativeAge } from '../services/format';
 import {
   computeProtectionHealth,
-  formatPauseEnd,
-  PROTECTION_HEALTH_TEXTS,
-  ProtectionHealth
+  ProtectionHealth,
+  protectionHealthTexts,
+  protectionHealthParams
 } from '../services/protectionHealth';
 import { isUseCaseApplied } from '../services/protectionPresets';
 import { usePauseCountdown } from '../services/usePauseCountdown';
@@ -70,6 +70,8 @@ interface SimpleDashboardViewProps {
   startingProtection: boolean;
   onToggleEngine?: () => void;
   onTemporaryPause?: (minutes: number) => Promise<void> | void;
+  /** Switches protection off and on again, for an engine that no longer filters. */
+  onRestartProtection?: () => void;
   onStartAndEnableProtection?: () => Promise<void> | void;
   onApplyUseCase?: (
     useCase: DashboardUseCaseId
@@ -101,6 +103,7 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
   startingProtection,
   onToggleEngine,
   onTemporaryPause,
+  onRestartProtection,
   onStartAndEnableProtection,
   onApplyUseCase,
   onTestPrimaryProxy,
@@ -126,30 +129,54 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
   const [applyingUseCase, setApplyingUseCase] =
     useState<DashboardUseCaseId | null>(null);
 
-  const primaryProxy = proxies.find((p) => p.enabled) ?? null;
+  const enabledProxy = proxies.find((p) => p.enabled) ?? null;
   const health =
     healthProp ??
     computeProtectionHealth({
       diagnostics,
-      primaryProxy,
-      proxyReachability: 'unknown'
+      primaryProxy: enabledProxy,
+      proxyReachability: 'unknown',
+      killSwitchEnabled: securityPolicy.killSwitchEnabled
     });
+  // The card shows the proxy the status is about.
+  const primaryProxy =
+    proxies.find((p) => p.id === health.focusProxyId) ?? enabledProxy;
   const isEngineRunning = health.engineActive;
-  const healthTexts = PROTECTION_HEALTH_TEXTS[health.state];
-  const healthTime =
-    health.pausedUntilEpochMs !== null
-      ? formatPauseEnd(health.pausedUntilEpochMs, i18n.language)
-      : '';
+  const interceptionStopped = health.state === 'active_interception_stopped';
+  const checkingInterception = health.state === 'active_checking';
+  const isFiltering = isEngineRunning && !interceptionStopped && !checkingInterception;
+  const healthTexts = protectionHealthTexts(health);
+  const healthParams = protectionHealthParams(health, i18n.language);
+  const needsProxyTest =
+    health.state === 'active_proxy_stale' ||
+    health.state === 'active_proxy_unreachable' ||
+    (health.state === 'active_proxy_untested' && health.proxyCheck === 'stale_down');
+  // A test result of this card only counts while the status has nothing newer to say.
+  // A daemon that dates its evidence has the last word: a result of this card may predate it.
+  const testFailed =
+    health.state === 'active_proxy_unreachable' ||
+    (health.state === 'active_proxy_untested' &&
+      (health.proxyCheck === null || health.proxyCheck === 'none') &&
+      lastProxyTestStatus === 'failed');
+  const ipMasked =
+    health.ipHidden ||
+    (health.state === 'active_proxy_untested' &&
+      health.proxyCheck === null &&
+      lastProxyTestStatus === 'ok');
   const pauseRemainingSec = usePauseCountdown(health.pausedUntilEpochMs);
   const toneBorder =
     health.tone === 'ok'
       ? 'border-l-tf-green'
+      : health.tone === 'info'
+        ? 'border-l-tf-cyan'
       : health.tone === 'warn'
         ? 'border-l-tf-orange'
         : 'border-l-tf-red';
   const toneBadge =
     health.tone === 'ok'
       ? 'bg-tf-green/20 text-tf-green'
+      : health.tone === 'info'
+        ? 'bg-tf-cyan/10 text-tf-cyan'
       : health.tone === 'warn'
         ? 'bg-tf-orange/20 text-tf-orange'
         : 'bg-tf-red/20 text-tf-primary';
@@ -234,13 +261,12 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
   };
 
   const stepServiceReady = diagnostics.daemonConnected;
-  const stepProtectionReady = health.engineActive;
+  const stepProtectionReady = isFiltering;
   const stepConfigReady = rules.length > 0 || Boolean(primaryProxy);
-  const showReadinessChecklist = !(
-    stepServiceReady &&
-    stepProtectionReady &&
-    stepConfigReady
-  );
+  // While checking, the protection step is neither done nor something to click.
+  const showReadinessChecklist =
+    !checkingInterception &&
+    !(stepServiceReady && stepProtectionReady && stepConfigReady);
   const protectedRuleCount = rules.filter(
     (r) =>
       r.enabled &&
@@ -272,7 +298,7 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm font-bold text-tf-primary">
-                  {t(healthTexts.title, { time: healthTime })}
+                  <span role="status">{t(healthTexts.title, healthParams)}</span>
                 </h2>
                 <span
                   className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${toneBadge}`}
@@ -296,12 +322,43 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
                 {health.state === 'service_stopped' &&
                 diagnostics.osName !== 'WINDOWS'
                   ? t('app.daemon_banner.simple_disconnected_non_windows')
-                  : t(healthTexts.desc, { time: healthTime })}
+                  : t(healthTexts.desc, healthParams)}
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {interceptionStopped && onRestartProtection && (
+              <button
+                type="button"
+                disabled={startingProtection}
+                onClick={onRestartProtection}
+                className="tf-btn-accent px-4 py-2 text-xs font-bold disabled:opacity-60"
+              >
+                {t('dashboard.health.restart_button')}
+              </button>
+            )}
+            {health.state === 'active_proxy_unused' && onNavigateRules && (
+              <button
+                type="button"
+                onClick={onNavigateRules}
+                className="tf-btn-accent px-4 py-2 text-xs font-bold"
+              >
+                {t('dashboard.health_banner.choose_apps_cta')}
+              </button>
+            )}
+            {needsProxyTest && primaryProxy && onTestPrimaryProxy && (
+              <button
+                type="button"
+                disabled={testingPrimaryProxy}
+                onClick={() => {
+                  void handleTestPrimaryProxyClick(primaryProxy.id);
+                }}
+                className="tf-btn-accent px-4 py-2 text-xs font-bold disabled:opacity-60"
+              >
+                {t('dashboard.health.test_button')}
+              </button>
+            )}
             {!diagnostics.daemonConnected &&
               canStartDaemonFromUi(diagnostics.osName) &&
               onStartAndEnableProtection && (
@@ -432,9 +489,11 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
             </div>
           </div>
 
-          {!isEngineRunning && (
+          {!isFiltering && (
             <p className="rounded-tf-md border border-tf-orange/40 bg-tf-orange/10 px-3 py-2 text-xs font-semibold text-tf-orange">
-              {t('dashboard.simple.verify_paused_notice')}
+              {interceptionStopped || checkingInterception
+                ? t(healthTexts.desc)
+                : t('dashboard.simple.verify_paused_notice')}
             </p>
           )}
 
@@ -454,13 +513,11 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
                       className={`mt-1 font-bold ${
                         verifyingProtection
                           ? 'text-tf-cyan'
-                          : lastProxyTestStatus === 'failed'
+                          : testFailed
                             ? 'text-tf-red'
                             : sameAsDirect
                               ? 'text-tf-orange'
-                              : isEngineRunning &&
-                                  primaryProxy &&
-                                  (lastProxyTestStatus === 'ok' || health.ipHidden)
+                              : isFiltering && primaryProxy && ipMasked
                                 ? 'text-tf-green'
                                 : 'text-tf-orange'
                       }`}
@@ -469,22 +526,26 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
                         ? t('dashboard.simple.verify_checking')
                         : !isEngineRunning
                           ? t('dashboard.simple.verify_ip_paused')
+                          : checkingInterception
+                          ? t(healthTexts.badge)
+                          : interceptionStopped
+                          ? t('dashboard.simple.verify_ip_not_filtering')
                           : !primaryProxy
                           ? t('dashboard.simple.verify_ip_direct')
-                          : lastProxyTestStatus === 'failed'
+                          : testFailed
                             ? t('dashboard.simple.verify_ip_unreachable')
                             : sameAsDirect && effectiveExitIp
                               ? t('dashboard.simple.verify_ip_same_warning', {
                                   exitIp: effectiveExitIp
                                 })
-                              : lastProxyTestStatus === 'ok' || health.ipHidden
+                              : ipMasked
                                 ? `${t('dashboard.simple.verify_ip_masked')}${
                                     effectiveExitIp ? ` (${effectiveExitIp})` : ''
                                   }`
                                 : t('dashboard.simple.verify_ip_unverified')}
                     </div>
                     {!verifyingProtection &&
-                      isEngineRunning &&
+                      isFiltering &&
                       verifiedDirectIp &&
                       effectiveExitIp &&
                       !sameAsDirect && (
@@ -505,12 +566,12 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
               </div>
               <div
                 className={`mt-1 font-bold ${
-                  isEngineRunning && securityPolicy.strictDnsNoLocalFallback
+                  isFiltering && securityPolicy.strictDnsNoLocalFallback
                     ? 'text-tf-green'
                     : 'text-tf-orange'
                 }`}
               >
-                {isEngineRunning && securityPolicy.strictDnsNoLocalFallback
+                {isFiltering && securityPolicy.strictDnsNoLocalFallback
                   ? t('dashboard.simple.verify_status_ok')
                   : t('dashboard.simple.verify_status_off')}
               </div>
@@ -521,12 +582,12 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
               </div>
               <div
                 className={`mt-1 font-bold ${
-                  isEngineRunning && securityPolicy.killSwitchEnabled
+                  isFiltering && securityPolicy.killSwitchEnabled
                     ? 'text-tf-green'
                     : 'text-tf-orange'
                 }`}
               >
-                {isEngineRunning && securityPolicy.killSwitchEnabled
+                {isFiltering && securityPolicy.killSwitchEnabled
                   ? t('dashboard.simple.verify_status_ok')
                   : t('dashboard.simple.verify_status_off')}
               </div>
@@ -630,18 +691,35 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
                   {primaryProxy.protocol.toUpperCase()} - {primaryProxy.host}:
                   {primaryProxy.port}
                 </span>
-                {lastProxyTestStatus === 'failed' ? (
+                {testFailed ||
+                (health.proxyCheck === null && lastProxyTestStatus === 'failed') ||
+                health.proxyCheck === 'fresh_down' ? (
                   <span className="rounded-tf-sm bg-tf-red/15 px-2 py-0.5 text-[11px] font-bold text-tf-primary">
                     {t('dashboard.simple.proxy_status_failed')}
                   </span>
-                ) : primaryProxy.lastLatencyMs !== null ? (
+                ) : health.proxyCheck === 'stale_ok' &&
+                  health.proxyCheckedAtEpochMs !== null ? (
+                  <span className="rounded-tf-sm bg-tf-surface-alt px-2 py-0.5 text-[11px] text-tf-secondary">
+                    {t('dashboard.simple.proxy_status_last_ok', {
+                      age: formatRelativeAge(
+                        health.proxyCheckedAtEpochMs,
+                        i18n.language,
+                        Date.now()
+                      )
+                    })}
+                  </span>
+                ) : health.proxyCheck === 'fresh_ok' ||
+                  (health.proxyCheck === null && primaryProxy.lastLatencyMs !== null) ? (
                   <span className="rounded-tf-sm bg-tf-green/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-tf-green">
-                    {t('dashboard.simple.proxy_status_ok')} (
-                    {primaryProxy.lastLatencyMs} ms)
+                    {t('dashboard.simple.proxy_status_ok')}
+                    {primaryProxy.lastLatencyMs !== null &&
+                      ` (${primaryProxy.lastLatencyMs} ms)`}
                   </span>
                 ) : (
                   <span className="rounded-tf-sm bg-tf-surface-alt px-2 py-0.5 text-[11px] text-tf-secondary">
-                    {t('dashboard.simple.proxy_status_untested')}
+                    {health.proxyCheck === null
+                      ? t('dashboard.simple.proxy_status_untested')
+                      : t('dashboard.simple.proxy_status_not_recent')}
                   </span>
                 )}
                 {primaryProxy.exitIp && (

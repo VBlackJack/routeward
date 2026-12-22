@@ -61,7 +61,7 @@
       "check_proxy": "Changer de proxy",
       "dismiss": "Masquer",
       "title_no_killswitch": "Votre proxy ne répond plus",
-      "desc_no_killswitch": "Les applications qui l'utilisent peuvent ne plus se connecter. Mettez la protection en pause un moment ou vérifiez votre proxy."
+      "desc_no_killswitch": "Les applications qui l'utilisent se connectent directement, avec votre vraie adresse IP. Vérifiez votre proxy."
     },
     "header": {
       "brand": {
@@ -199,7 +199,9 @@
         "start_failed": "La protection n'a pas pu être modifiée. Réessayez.",
         "paused_temporarily": "Protection en pause pendant {{minutes}} min",
         "resumed_automatically": "La protection est réactivée",
-        "paused_until": "Protection en pause jusqu'à {{time}}"
+        "paused_until": "Protection en pause jusqu'à {{time}}",
+        "restart_left_off": "La protection est maintenant désactivée : elle n'a pas pu redémarrer.",
+        "turn_on": "Activer la protection"
       },
       "daemon": {
         "started": "RouteWard fonctionne maintenant en arrière-plan",
@@ -232,6 +234,16 @@
     "service_notice": {
       "title": "RouteWard fonctionne désormais en arrière-plan",
       "desc": "Il démarre avec Windows, et fermer la fenêtre le laisse actif dans la zone de notification. Si vous perdez un jour votre connexion Internet, ouvrez \" Restaurer Internet \" depuis le menu Démarrer.",
+      "dismiss": "J'ai compris"
+    },
+    "mode_restart": {
+      "desc": "Le nouveau mode s'appliquera après un redémarrage de la protection."
+    },
+    "process_notice": {
+      "title": "La protection fonctionne en dehors du service de fond",
+      "desc": "Elle continue après la fermeture de cette fenêtre.",
+      "pid": "Numéro de processus : {{pid}}.",
+      "started": "Démarrage : {{date}}.",
       "dismiss": "J'ai compris"
     }
   },
@@ -311,7 +323,10 @@
       "uc_strict_desc": "Active toutes les protections anti-fuite (coupe-circuit, DNS protégé et blocage des fuites).",
       "resume_now": "Reprendre maintenant",
       "verify_ip_paused": "Non masquée (protection en pause)",
-      "verify_ip_unverified": "Pas encore vérifiée : testez votre proxy"
+      "verify_ip_unverified": "Pas encore vérifiée : testez votre proxy",
+      "verify_ip_not_filtering": "Non vérifiée : RouteWard ne filtre plus le trafic",
+      "proxy_status_last_ok": "Dernière réponse {{age}}",
+      "proxy_status_not_recent": "Pas vérifié récemment"
     },
     "tooltips": {
       "active_connections": "Nombre de programmes sur votre ordinateur qui échangent actuellement des données avec Internet.",
@@ -424,19 +439,49 @@
         "pill": "Active",
         "title": "La protection est activée",
         "desc": "Votre proxy n'a pas encore été testé : nous ne pouvons pas confirmer que votre adresse IP est masquée. Testez le proxy pour en être sûr.",
-        "badge": "Non vérifié"
+        "badge": "Non vérifié",
+        "desc_not_recent": "Votre proxy n'a pas été vérifié récemment : nous ne pouvons pas confirmer qu'il répond ni que votre adresse IP est masquée. Vérifiez-le maintenant."
       },
       "active_proxy_unreachable": {
         "pill": "Proxy injoignable",
         "title": "Votre proxy ne répond pas",
         "desc": "Les applications qui l'utilisent peuvent ne plus se connecter. Testez le proxy, mettez la protection en pause un moment ou changez de proxy.",
-        "badge": "Problème"
+        "badge": "Problème",
+        "desc_no_killswitch": "Les applications qui l'utilisent se connectent directement, avec votre vraie adresse IP. Testez le proxy ou changez de proxy.",
+        "desc_named": "Le proxy {{name}} ne répond pas. Les applications qui l'utilisent peuvent ne plus se connecter. Testez le proxy, mettez la protection en pause un moment ou changez de proxy.",
+        "desc_named_no_killswitch": "Le proxy {{name}} ne répond pas. Les applications qui l'utilisent se connectent directement, avec votre vraie adresse IP. Testez le proxy ou changez de proxy."
       },
       "active_no_proxy": {
         "pill": "Active, sans proxy",
         "title": "Active sans proxy",
         "desc": "Votre adresse IP reste visible. Seules vos règles par application (bloquer ou connexion directe) s'appliquent.",
         "badge": "Sans proxy"
+      },
+      "restart_button": "Redémarrer la protection",
+      "test_button": "Vérifier mon proxy maintenant",
+      "active_interception_stopped": {
+        "pill": "Ne filtre plus",
+        "title": "RouteWard est activé mais ne filtre plus le trafic",
+        "desc": "Vos applications peuvent être coupées, ou se connecter sans le proxy. Redémarrez la protection.",
+        "badge": "Problème"
+      },
+      "active_proxy_stale": {
+        "pill": "Proxy vu {{age}}",
+        "title": "Protection activée : proxy vu {{age}}",
+        "desc": "Dernière réponse de votre proxy : {{age}}. RouteWard ne sait pas s'il répond encore. Vérifiez-le pour en être sûr.",
+        "badge": "À vérifier"
+      },
+      "active_proxy_unused": {
+        "pill": "Proxy non utilisé",
+        "title": "Aucune application ne passe par votre proxy",
+        "desc": "Votre proxy est prêt, mais toutes les connexions sortent sans lui. Choisissez les applications à protéger.",
+        "badge": "Non utilisé"
+      },
+      "active_checking": {
+        "pill": "Vérification",
+        "title": "Vérification de la protection...",
+        "desc": "RouteWard vérifie que le trafic passe bien par lui.",
+        "badge": "Vérification"
       }
     },
     "confirm": {
@@ -545,7 +590,8 @@
         "block_domain": "Bloquer ce Domaine Cible",
         "terminate_socket": "Fermer la Connexion Active",
         "close": "Fermer l'Inspecteur",
-        "see_logs": "Voir les journaux de cette connexion"
+        "see_logs": "Voir les journaux de cette connexion",
+        "block_address": "Bloquer cette adresse"
       }
     },
     "quick": {
@@ -911,7 +957,14 @@
     },
     "generated": {
       "default_policy": "Comportement par défaut",
-      "app_on_sites": "{{app}} sur {{sites}}"
+      "app_on_sites": "{{app}} sur {{sites}}",
+      "policy_quic": "Protection contre QUIC (UDP 443)",
+      "policy_encrypted_dns": "Protection contre le contournement par DNS chiffré",
+      "policy_unknown_program": "Réglage pour les programmes non identifiés",
+      "policy_unknown_program_kill_switch": "Coupe-circuit pour les programmes non identifiés",
+      "policy_fragmented_udp": "Protection contre les paquets UDP fragmentés",
+      "policy_local_name": "Protection des noms du réseau local",
+      "policy_fake_ip": "Protection contre les adresses DNS périmées"
     }
   },
   "dns": {
@@ -1343,7 +1396,13 @@
       "subtab_overview": "Vue d'ensemble",
       "subtab_dns": "Cache DNS Fake-IP",
       "subtab_logs": "Journaux d'événements",
-      "subtab_checkup": "Bilan"
+      "subtab_checkup": "Bilan",
+      "daemon_host_label": "La protection fonctionne en tant que",
+      "daemon_host_service": "Service de fond",
+      "daemon_host_process": "Processus séparé",
+      "daemon_pid_label": "Numéro de processus",
+      "daemon_started_label": "Démarrage",
+      "daemon_version_label": "Version"
     }
   },
   "format": {
@@ -1516,11 +1575,11 @@
       },
       "unknownProcessPolicy": {
         "title": "RouteWard n'a pas pu identifier ce programme",
-        "body": "Le programme à l'origine de cette connexion n'a pas pu être identifié, votre réglage pour les programmes inconnus a donc été appliqué. Dans la plupart des cas, il n'y a rien à corriger."
+        "body": "Le programme à l'origine de cette connexion n'a pas pu être identifié : votre réglage pour les programmes non identifiés a été appliqué. Si quelque chose dont vous avez besoin ne fonctionne plus, autorisez l'adresse."
       },
       "unknownProcessKillSwitch": {
         "title": "Programme inconnu arrêté par le coupe-circuit",
-        "body": "RouteWard n'a pas pu identifier le programme à l'origine de cette connexion, et le coupe-circuit arrête ce qu'il ne peut pas identifier. Dans la plupart des cas, il n'y a rien à corriger."
+        "body": "RouteWard n'a pas pu identifier le programme à l'origine de cette connexion, et le coupe-circuit arrête ce qu'il ne peut pas identifier. Si quelque chose dont vous avez besoin ne fonctionne plus, autorisez l'adresse."
       },
       "fakeIpEgressGuard": {
         "title": "Une application a utilisé une adresse de substitution qui n'existe plus",
@@ -1615,6 +1674,11 @@
       "restart_app": {
         "title": "Puis redémarrer l'application",
         "desc": "Fermez complètement l'application et rouvrez-la pour qu'elle demande de nouvelles adresses."
+      },
+      "allow_address": {
+        "title": "Autoriser cette adresse",
+        "desc_local": "Ajoute une règle pour cette adresse locale seulement, en connexion directe, pour tous les programmes. Vous pouvez l'annuler.",
+        "desc_public": "Ajoute une règle pour cette adresse seulement, en connexion directe, pour tous les programmes : votre vraie adresse IP lui devient visible."
       }
     },
     "rules": {
@@ -1787,6 +1851,19 @@
         "blocked": "Liste des blocages",
         "logs": "Journaux"
       }
+    }
+  },
+  "programs": {
+    "unidentified": {
+      "name": "Programme non identifié",
+      "system_name": "Windows (système)",
+      "explain": "RouteWard n'a pas pu savoir quel programme a ouvert cette connexion : aucune règle ne peut donc viser ce programme. Autoriser l'adresse vaut pour tous les programmes.",
+      "allow_address": "Autoriser cette adresse",
+      "public_warning": "Si vous l'autorisez, votre vraie adresse IP lui devient visible, pour tous les programmes.",
+      "toast_saved": "Règle enregistrée pour autoriser {{name}} pour tous les programmes",
+      "toast_rule_saved": "Règle enregistrée",
+      "confirm_title": "Autoriser cette adresse pour tous les programmes ?",
+      "confirm_intro": "{{name}} verra votre vraie adresse IP, quel que soit le programme qui s'y connecte."
     }
   }
 }
