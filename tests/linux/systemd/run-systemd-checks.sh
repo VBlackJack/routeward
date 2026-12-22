@@ -246,6 +246,13 @@ else
     journalctl -u routeward --no-pager -o cat | tail -n 30
 fi
 
+NOFILE_LIMITS="$(systemctl show routeward -p LimitNOFILESoft --value):$(systemctl show routeward -p LimitNOFILE --value)"
+if [[ "${NOFILE_LIMITS}" == "65536:524288" ]]; then
+    pass "1c: the unit raises the file descriptor limit (soft:hard ${NOFILE_LIMITS})"
+else
+    fail "1c: file descriptor limit is ${NOFILE_LIMITS}, expected 65536:524288"
+fi
+
 # ---------------------------------------------------------------------------
 # Check 2: CLI over the Unix socket as a member of group routeward
 # ---------------------------------------------------------------------------

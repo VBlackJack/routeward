@@ -17,8 +17,11 @@
 use super::*;
 use routeward_core::interceptor::RouteWardController;
 use routeward_core::ipc::protocol::DaemonFullState;
+use routeward_core::ipc::protocol::{IpcCommand, IpcRequest, IpcResponse, IpcStreamEvent};
+use routeward_core::ipc::transport::{IpcServer, IpcStream};
 use routeward_core::ipc::{generate_ephemeral_token, DaemonIpcService, IpcCallError};
 use routeward_core::telemetry::LogLevel;
+use routeward_core::telemetry::TelemetryEvent;
 use serde::Deserialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -2112,4 +2115,230 @@ fn quitting_stops_a_daemon_whose_automatic_start_is_pending() {
     assert!(quit_must_stop_daemon(true, None, None));
     assert!(quit_must_stop_daemon(false, Some(1), None));
     assert!(!quit_must_stop_daemon(false, None, None));
+}
+
+/// A daemon that sends events without a break once subscribed, and answers the reads from a
+/// state the test changes.
+struct FakeDaemon {
+    state: parking_lot::Mutex<DaemonFullState>,
+    diagnostics_reads: std::sync::atomic::AtomicUsize,
+    /// How many of the next `GetState` answers are taken at once and sent only once released,
+    /// oldest first.
+    states_to_hold: std::sync::atomic::AtomicUsize,
+    /// When set, `GetDiagnostics` is never answered.
+    diagnostics_hang: std::sync::atomic::AtomicBool,
+    state_held: tokio::sync::Notify,
+    release_state: tokio::sync::Notify,
+}
+
+const FAKE_EVENT_INTERVAL: Duration = Duration::from_millis(2);
+const FAKE_POLL_INTERVAL_MS: u64 = 20;
+const FAKE_POLL_TIMEOUT_MS: u64 = 50;
+
+async fn serve_fake_daemon_connection(stream: IpcStream, daemon: Arc<FakeDaemon>) {
+    use std::sync::atomic::Ordering;
+
+    let (read_half, mut write_half) = tokio::io::split(stream);
+    let mut lines = BufReader::new(read_half).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        let request: IpcRequest = serde_json::from_str(&line).expect("request");
+        let subscribed = matches!(request.command, IpcCommand::Subscribe);
+        let response = match request.command {
+            IpcCommand::GetState => {
+                let answer = daemon.state.lock().clone();
+                let held = daemon.states_to_hold.fetch_update(
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                    |count| count.checked_sub(1),
+                );
+                if held.is_ok() {
+                    daemon.state_held.notify_one();
+                    daemon.release_state.notified().await;
+                }
+                IpcResponse::success(request.id, &answer)
+            }
+            IpcCommand::GetDiagnostics => {
+                daemon.diagnostics_reads.fetch_add(1, Ordering::SeqCst);
+                if daemon.diagnostics_hang.load(Ordering::SeqCst) {
+                    std::future::pending::<()>().await;
+                }
+                let diagnostics = daemon.state.lock().diagnostics.clone();
+                IpcResponse::success(request.id, &diagnostics)
+            }
+            IpcCommand::ToggleEngine { start } => {
+                daemon.state.lock().diagnostics.running = start;
+                let diagnostics = daemon.state.lock().diagnostics.clone();
+                IpcResponse::success(request.id, &diagnostics)
+            }
+            IpcCommand::UpsertRule { rule } => {
+                daemon.state.lock().profile.rules.push(rule);
+                IpcResponse::success(request.id, &true)
+            }
+            _ => IpcResponse::success(request.id, &serde_json::Value::Null),
+        };
+        let mut bytes = serde_json::to_vec(&response).expect("response");
+        bytes.push(b'\n');
+        if write_half.write_all(&bytes).await.is_err() {
+            return;
+        }
+        if subscribed {
+            let mut event =
+                serde_json::to_vec(&IpcStreamEvent::Event(TelemetryEvent::ConnectionsCleared))
+                    .expect("event");
+            event.push(b'\n');
+            while write_half.write_all(&event).await.is_ok() {
+                tokio::time::sleep(FAKE_EVENT_INTERVAL).await;
+            }
+            return;
+        }
+    }
+}
+
+/// Starts a fake daemon on a private endpoint and returns a bridge pointed at it.
+fn bridge_with_fake_daemon(tag: &str) -> (Arc<DesktopCommandBridge>, Arc<FakeDaemon>) {
+    let mut constants = constants_with_private_ipc_endpoint(tag);
+    constants.ipc.tray_poll_interval_ms = FAKE_POLL_INTERVAL_MS;
+    constants.ipc.tray_poll_timeout_ms = FAKE_POLL_TIMEOUT_MS;
+    let mut profile = ProfileConfig::load_embedded_default().expect("Default profile");
+    profile.enable_logging = false;
+    let bridge = Arc::new(DesktopCommandBridge::new(constants.clone(), profile, "en"));
+    let mut state = DaemonFullState {
+        diagnostics: bridge.get_diagnostics(),
+        profile: ProfileConfig::load_embedded_default().expect("Default profile"),
+        telemetry: Default::default(),
+        connections: Vec::new(),
+        logs: Vec::new(),
+        fake_ips: Vec::new(),
+    };
+    state.diagnostics.running = false;
+    let daemon = Arc::new(FakeDaemon {
+        state: parking_lot::Mutex::new(state),
+        diagnostics_reads: Default::default(),
+        states_to_hold: Default::default(),
+        diagnostics_hang: Default::default(),
+        state_held: Default::default(),
+        release_state: Default::default(),
+    });
+    let mut server = IpcServer::bind_for_test(&constants.ipc).expect("bind fake daemon");
+    let serving = Arc::clone(&daemon);
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = server.accept().await {
+            tokio::spawn(serve_fake_daemon_connection(stream, Arc::clone(&serving)));
+        }
+    });
+    (bridge, daemon)
+}
+
+async fn state_is_held(daemon: &FakeDaemon) {
+    tokio::time::timeout(Duration::from_secs(10), daemon.state_held.notified())
+        .await
+        .expect("a state read reaches the fake daemon");
+}
+
+/// Polls `condition`: generous, for a loaded machine.
+async fn eventually(what: &str, condition: impl Fn() -> bool) {
+    for _ in 0..3_000 {
+        if condition() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+#[tokio::test]
+async fn tray_follows_the_daemon_while_events_never_stop() {
+    use std::sync::atomic::Ordering;
+
+    let (bridge, daemon) = bridge_with_fake_daemon("tray-poll");
+    let snapshots = Arc::new(parking_lot::Mutex::new(Vec::<bool>::new()));
+    let seen = Arc::clone(&snapshots);
+    bridge.set_tray_callback(Arc::new(move |snapshot| {
+        seen.lock().push(snapshot.running);
+    }));
+    bridge.spawn_background_sync();
+
+    let reads = |count: usize| daemon.diagnostics_reads.load(Ordering::SeqCst) >= count;
+    eventually("the first reads", || reads(3)).await;
+    let notified = snapshots.lock().len();
+    let after = daemon.diagnostics_reads.load(Ordering::SeqCst) + 5;
+    eventually("more reads", || reads(after)).await;
+    assert_eq!(
+        snapshots.lock().len(),
+        notified,
+        "an unchanged state sends no notification"
+    );
+
+    daemon.state.lock().diagnostics.running = true;
+    eventually("the tray to show the engine running", || {
+        snapshots.lock().last() == Some(&true)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_read_older_than_a_user_action_is_dropped() {
+    let (bridge, daemon) = bridge_with_fake_daemon("late-read");
+    daemon
+        .states_to_hold
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let reader = Arc::clone(&bridge);
+    let late = tokio::spawn(async move { reader.refresh_state().await });
+    state_is_held(&daemon).await;
+
+    bridge.toggle_engine(true).await.expect("toggle");
+    daemon.release_state.notify_one();
+    let returned = late.await.expect("refresh");
+
+    assert!(returned.diagnostics.running);
+    assert!(bridge.tray_snapshot().running);
+}
+
+#[tokio::test]
+async fn a_save_returns_its_rule_although_an_older_read_lands_in_between() {
+    let (bridge, daemon) = bridge_with_fake_daemon("save-race");
+    daemon
+        .states_to_hold
+        .store(2, std::sync::atomic::Ordering::SeqCst);
+    let reader = Arc::clone(&bridge);
+    let older = tokio::spawn(async move { reader.refresh_state().await });
+    state_is_held(&daemon).await;
+
+    let mut rule = ProfileConfig::load_embedded_default()
+        .expect("Default profile")
+        .rules[0]
+        .clone();
+    rule.id = "saved-while-reading".to_string();
+    let saver = Arc::clone(&bridge);
+    let save = tokio::spawn(async move { saver.upsert_rule(rule).await });
+    state_is_held(&daemon).await;
+
+    daemon.release_state.notify_one();
+    older.await.expect("older read");
+    daemon.release_state.notify_one();
+    let profile = save.await.expect("save task").expect("save");
+    assert!(profile.rules.iter().any(|r| r.id == "saved-while-reading"));
+}
+
+#[tokio::test]
+async fn events_keep_flowing_while_a_poll_gets_no_answer() {
+    use std::sync::atomic::Ordering;
+
+    let (bridge, daemon) = bridge_with_fake_daemon("poll-hang");
+    daemon.diagnostics_hang.store(true, Ordering::SeqCst);
+    bridge.set_tray_callback(Arc::new(|_| {}));
+    bridge.spawn_background_sync();
+    let reads = |count: usize| daemon.diagnostics_reads.load(Ordering::SeqCst) >= count;
+    eventually("a poll left without answer", || reads(1)).await;
+
+    let mut events = bridge.subscribe_events();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for _ in 0..20 {
+            events.recv().await.expect("event");
+        }
+    })
+    .await
+    .expect("events are read while the poll waits");
+    eventually("later polls", || reads(3)).await;
+    assert!(bridge.is_subscription_active());
 }

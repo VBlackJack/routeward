@@ -18,6 +18,7 @@
 
 mod navigation;
 
+use routeward_core::interceptor::WarnRateLimiter;
 use routeward_core::ipc::generate_ephemeral_token;
 use routeward_core::system::AUTOSTART_MINIMIZED_ARG;
 use routeward_desktop_lib::commands::{DesktopCommandBridge, ExitDisposition};
@@ -77,6 +78,11 @@ const LOOPBACK_MAX_WAITING_CONNECTIONS: usize = 64;
 /// Validated requests served at once (page, assets, the realtime stream, API calls). Taken only
 /// after the token check, so slow or unauthenticated connections never consume these.
 const LOOPBACK_MAX_SERVING_REQUESTS: usize = 64;
+/// Pause after an `accept()` failure that is not about one client, to avoid a busy loop.
+const LOOPBACK_ACCEPT_ERROR_BACKOFF_MS: u64 = 25;
+/// Shortest time between two warnings about failed `accept()` calls.
+const LOOPBACK_ACCEPT_WARN_INTERVAL_SECS: u64 = 60;
+const LOOPBACK_ACCEPT_WARN_KEY: &str = "loopback_accept_error";
 const ICON_WINDOW_DIMENSION: u32 = 32;
 const ICON_TASKBAR_DIMENSION: u32 = 256;
 /// How long the tray icon stays after the first "protection continues" notice, so the balloon
@@ -281,40 +287,74 @@ async fn serve_loopback_listener(
     on_window_cmd: Arc<dyn Fn(DesktopWindowCommand) + Send + Sync>,
 ) {
     let serving_slots = Arc::new(Semaphore::new(LOOPBACK_MAX_SERVING_REQUESTS));
-    accept_bounded(listener, LOOPBACK_MAX_PRE_AUTH_CONNECTIONS, move |stream| {
-        let bridge_ref = Arc::clone(&bridge);
-        let token_ref = Arc::clone(&token);
-        let cmd_ref = Arc::clone(&on_window_cmd);
-        let slots_ref = Arc::clone(&serving_slots);
-        async move {
-            let win_cb = |cmd: DesktopWindowCommand| cmd_ref(cmd);
-            serve_loopback_http_connection(
-                stream,
-                bound_port,
-                &token_ref,
-                &bridge_ref,
-                Some(&win_cb),
-                Some(|path: &str| {
-                    let clean_path = path.split('?').next().unwrap_or(path);
-                    if let Some(asset) = lookup_embedded_ui_asset(clean_path) {
-                        asset
-                    } else if clean_path == "/routeward-glyph.svg" {
-                        ("image/svg+xml", EMBEDDED_GLYPH_SVG)
-                    } else if clean_path == "/routeward-icon.svg" {
-                        ("image/svg+xml", EMBEDDED_ICON_SVG)
-                    } else {
-                        ("text/html; charset=utf-8", EMBEDDED_INDEX_HTML)
-                    }
-                }),
-                Some(&slots_ref),
-            )
-            .await;
+    let listener = Arc::new(listener);
+    let accept = move || {
+        let listener = Arc::clone(&listener);
+        async move { listener.accept().await.map(|(stream, _)| stream) }
+    };
+    let limiter = WarnRateLimiter::new(std::time::Duration::from_secs(
+        LOOPBACK_ACCEPT_WARN_INTERVAL_SECS,
+    ));
+    let log_bridge = Arc::clone(&bridge);
+    let on_error = move |err: std::io::Error| {
+        if limiter.should_log(LOOPBACK_ACCEPT_WARN_KEY).0 {
+            log_bridge.log_warn(format!("Local UI server could not accept: {err}"));
         }
-    })
+    };
+    accept_bounded_from(
+        accept,
+        on_error,
+        LOOPBACK_MAX_PRE_AUTH_CONNECTIONS,
+        move |stream| {
+            let bridge_ref = Arc::clone(&bridge);
+            let token_ref = Arc::clone(&token);
+            let cmd_ref = Arc::clone(&on_window_cmd);
+            let slots_ref = Arc::clone(&serving_slots);
+            async move {
+                let win_cb = |cmd: DesktopWindowCommand| cmd_ref(cmd);
+                serve_loopback_http_connection(
+                    stream,
+                    bound_port,
+                    &token_ref,
+                    &bridge_ref,
+                    Some(&win_cb),
+                    Some(|path: &str| {
+                        let clean_path = path.split('?').next().unwrap_or(path);
+                        if let Some(asset) = lookup_embedded_ui_asset(clean_path) {
+                            asset
+                        } else if clean_path == "/routeward-glyph.svg" {
+                            ("image/svg+xml", EMBEDDED_GLYPH_SVG)
+                        } else if clean_path == "/routeward-icon.svg" {
+                            ("image/svg+xml", EMBEDDED_ICON_SVG)
+                        } else {
+                            ("text/html; charset=utf-8", EMBEDDED_INDEX_HTML)
+                        }
+                    }),
+                    Some(&slots_ref),
+                )
+                .await;
+            }
+        },
+    )
     .await;
 }
 
-/// Accepts connections until the listener fails and serves each one with `handler`, at most
+/// [`accept_bounded_from`] on a listener, without reporting.
+#[cfg(test)]
+async fn accept_bounded<H, Fut>(listener: TcpListener, limit: usize, handler: H)
+where
+    H: Fn(TcpStream) -> Fut,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    let listener = Arc::new(listener);
+    let accept = move || {
+        let listener = Arc::clone(&listener);
+        async move { listener.accept().await.map(|(stream, _)| stream) }
+    };
+    accept_bounded_from(accept, |_| {}, limit, handler).await;
+}
+
+/// Accepts connections for as long as the server runs and serves each one with `handler`, at most
 /// `limit` at a time. A connection that arrives while every slot is taken waits briefly
 /// (`LOOPBACK_PRE_AUTH_SLOT_WAIT_MS`) for one and is closed if none frees up, instead of being
 /// queued without bound.
@@ -323,14 +363,38 @@ async fn serve_loopback_listener(
 /// others out for the length of the request deadline. The listener is bound to loopback, so the
 /// attacker already runs on the same machine, and the token check keeps it from doing anything
 /// but wasting slots.
-async fn accept_bounded<H, Fut>(listener: TcpListener, limit: usize, handler: H)
-where
+///
+/// A failed `accept()` never ends the loop. A reset or aborted connection concerns one client and
+/// is ignored; any other error is handed to `on_error` and followed by a short pause.
+async fn accept_bounded_from<A, AFut, E, H, Fut>(
+    mut accept: A,
+    mut on_error: E,
+    limit: usize,
+    handler: H,
+) where
+    A: FnMut() -> AFut,
+    AFut: std::future::Future<Output = std::io::Result<TcpStream>>,
+    E: FnMut(std::io::Error),
     H: Fn(TcpStream) -> Fut,
     Fut: std::future::Future<Output = ()> + Send + 'static,
 {
     let slots = Arc::new(Semaphore::new(limit));
     let waiting = Arc::new(Semaphore::new(LOOPBACK_MAX_WAITING_CONNECTIONS));
-    while let Ok((stream, _)) = listener.accept().await {
+    loop {
+        let stream = match accept().await {
+            Ok(stream) => stream,
+            Err(err) => {
+                if !matches!(
+                    err.kind(),
+                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+                ) {
+                    on_error(err);
+                    let pause = std::time::Duration::from_millis(LOOPBACK_ACCEPT_ERROR_BACKOFF_MS);
+                    tokio::time::sleep(pause).await;
+                }
+                continue;
+            }
+        };
         let serving = handler(stream);
         match Arc::clone(&slots).try_acquire_owned() {
             Ok(permit) => {
@@ -1001,6 +1065,53 @@ mod tests {
             Ok(Ok(1)) => Some(buf[0]),
             _ => None,
         }
+    }
+
+    #[tokio::test]
+    async fn an_accept_error_does_not_end_the_local_server() {
+        use std::io::{Error, ErrorKind};
+        use tokio::io::AsyncWriteExt;
+
+        const SERVED_MARKER: u8 = b'K';
+
+        let listener = Arc::new(TcpListener::bind(LOOPBACK_EPHEMERAL_ADDR).await.unwrap());
+        let addr = listener.local_addr().unwrap();
+        let mut failures = vec![
+            Error::other("out of file descriptors"),
+            Error::from(ErrorKind::ConnectionReset),
+            Error::from(ErrorKind::ConnectionAborted),
+        ];
+        let accept = move || {
+            let failure = failures.pop();
+            let listener = Arc::clone(&listener);
+            async move {
+                match failure {
+                    Some(err) => Err(err),
+                    None => listener.accept().await.map(|(stream, _)| stream),
+                }
+            }
+        };
+        let reported = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&reported);
+        let server = tokio::spawn(accept_bounded_from(
+            accept,
+            move |_| {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            },
+            1,
+            |mut stream| async move {
+                let _ = stream.write_all(&[SERVED_MARKER]).await;
+            },
+        ));
+
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        assert_eq!(first_byte(&mut client).await, Some(SERVED_MARKER));
+        assert_eq!(
+            reported.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "only the error that is not about one client is reported"
+        );
+        server.abort();
     }
 
     #[tokio::test]

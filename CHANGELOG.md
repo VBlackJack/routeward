@@ -21,6 +21,10 @@ Format follows Keep a Changelog and RouteWard Calendar Versioning (`vYYYY.MMDD.N
 - Protection remembered from the last session gave up after one failed start, for example when a port was still in use. The daemon now tries again up to 5 times within 2 minutes.
 - Windows: a packet larger than the receive buffer stopped the whole interception. The buffer now holds the largest packet, and an oversized one is skipped.
 - Windows: child processes inherited the UDP sockets of the engine, which could keep its ports in use after a stop.
+- Desktop: one local connection reset before it was accepted ended the server behind the window, which stayed unresponsive until the app restarted.
+- Windows tray: the icon and its menu could stay on "Paused" after the protection resumed, or miss a stop from the command line, because the state was only read again when no event arrived for a minute. It is now read every 10 seconds.
+- When the system ran out of file descriptors, each listener of the engine used a full CPU core without a word in the log. It now waits briefly and logs a warning.
+- Linux service: the file descriptor limit is now 65536. The usual default of 1024 allowed about 500 routed connections.
 - An application that kept a DNS answer longer than the Fake-IP lifetime was cut when it reconnected. Each connection now extends the mapping.
 - Local network cut by the kill switch: traffic whose program cannot be identified, such as Windows file sharing (SMB) sent by the kernel, now follows the address and domain rules, so the supplied local network rule and the "Router and printers" pack apply to it. Direct is accepted only for a named destination, never for a port-only or catch-all rule.
 
