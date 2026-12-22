@@ -31,7 +31,39 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
+/// Pause after an `accept()` failure that is not about one client, so that a lasting one (no
+/// file descriptor left) does not spin a core.
+const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(25);
+const RELAY_ACCEPT_WARN_KEY: &str = "relay_accept_error";
+const TRANSPARENT_ACCEPT_WARN_KEY: &str = "transparent_accept_error";
+const DNS_TCP_ACCEPT_WARN_KEY: &str = "dns_tcp_accept_error";
+
 impl RouteWardController {
+    /// Handles a failed `accept()` of an engine listener. A reset or aborted connection concerns
+    /// one client: nothing to do. Any other error is logged (rate limited) and followed by a
+    /// pause. Returns false when the engine shuts down during the pause.
+    async fn pause_after_accept_error(
+        &self,
+        warn_key: &str,
+        err: &std::io::Error,
+        signal: &mut ShutdownSignal,
+    ) -> bool {
+        if matches!(
+            err.kind(),
+            std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+        ) {
+            return true;
+        }
+        self.push_rate_limited_warn(
+            warn_key,
+            COMPONENT_ENGINE,
+            format!("Could not accept a connection ({warn_key}): {err}"),
+        );
+        or_shutdown(signal, tokio::time::sleep(ACCEPT_ERROR_BACKOFF))
+            .await
+            .is_some()
+    }
+
     /// Starts the relay, transparent and DNS listeners. Returns `Ok(())` when the engine is
     /// running afterwards (including when it already was) and the bind error when a listener could
     /// not be bound, in which case the engine stays stopped.
@@ -147,7 +179,18 @@ impl RouteWardController {
                                 .await;
                         });
                     }
-                    Some(Err(_)) => {}
+                    Some(Err(err)) => {
+                        if !relay_ctrl
+                            .pause_after_accept_error(
+                                RELAY_ACCEPT_WARN_KEY,
+                                &err,
+                                &mut relay_signal,
+                            )
+                            .await
+                        {
+                            break;
+                        }
+                    }
                 }
             }
         }));
@@ -510,7 +553,14 @@ impl RouteWardController {
                             .await;
                     });
                 }
-                Some(Err(_)) => {}
+                Some(Err(err)) => {
+                    if !ctrl
+                        .pause_after_accept_error(TRANSPARENT_ACCEPT_WARN_KEY, &err, &mut signal)
+                        .await
+                    {
+                        break;
+                    }
+                }
             }
         }
     }
@@ -540,7 +590,14 @@ impl RouteWardController {
                             .await;
                     });
                 }
-                Some(Err(_)) => {}
+                Some(Err(err)) => {
+                    if !ctrl
+                        .pause_after_accept_error(DNS_TCP_ACCEPT_WARN_KEY, &err, &mut signal)
+                        .await
+                    {
+                        break;
+                    }
+                }
             }
         }
     }
@@ -661,5 +718,66 @@ impl RouteWardController {
                 ),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod accept_error_tests {
+    use super::*;
+    use crate::config::{ProfileConfig, SystemConstants};
+    use std::io::{Error, ErrorKind};
+    use std::time::Instant;
+
+    const TEST_WARN_KEY: &str = "test_accept_error";
+
+    fn warnings(controller: &RouteWardController) -> usize {
+        controller
+            .telemetry
+            .list_logs()
+            .iter()
+            .filter(|entry| entry.message.contains(TEST_WARN_KEY))
+            .count()
+    }
+
+    #[tokio::test]
+    async fn an_accept_error_pauses_logs_once_and_gives_way_to_the_shutdown() {
+        let dir = std::env::temp_dir().join(format!("routeward_accept_{}", uuid::Uuid::new_v4()));
+        let controller = RouteWardController::new_with_log_dir(
+            SystemConstants::load_embedded().expect("constants"),
+            ProfileConfig::load_embedded_default().expect("profile"),
+            "en",
+            dir.clone(),
+        );
+        let (shutdown, mut signal) = watch::channel(false);
+        let lasting = Error::other("no file descriptor left");
+
+        let started = Instant::now();
+        for _ in 0..3 {
+            assert!(
+                controller
+                    .pause_after_accept_error(TEST_WARN_KEY, &lasting, &mut signal)
+                    .await
+            );
+        }
+        assert!(started.elapsed() >= ACCEPT_ERROR_BACKOFF * 3);
+        assert_eq!(warnings(&controller), 1);
+
+        shutdown.send(true).expect("receiver alive");
+        // No pause for one client's reset: a pause would report the shutdown.
+        for kind in [ErrorKind::ConnectionReset, ErrorKind::ConnectionAborted] {
+            let reset = Error::from(kind);
+            assert!(
+                controller
+                    .pause_after_accept_error(TEST_WARN_KEY, &reset, &mut signal)
+                    .await
+            );
+        }
+        assert!(
+            !controller
+                .pause_after_accept_error(TEST_WARN_KEY, &lasting, &mut signal)
+                .await
+        );
+        assert_eq!(warnings(&controller), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

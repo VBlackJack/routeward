@@ -181,7 +181,9 @@
     "idleTimeoutMs": 30000,
     "reconnectIntervalMs": 2000,
     "ruleExpirySweepIntervalMs": 1000,
-    "autoStartRetryDelaysMs": [2000, 5000, 15000, 30000, 60000]
+    "autoStartRetryDelaysMs": [2000, 5000, 15000, 30000, 60000],
+    "trayPollIntervalMs": 10000,
+    "trayPollTimeoutMs": 2000
   },
   "protocols": {
     "socks5Version": 5,

@@ -54,6 +54,20 @@ pub struct IpcConstants {
     /// Delays before each retry of a failed automatic protection start; one retry per entry.
     #[serde(default = "default_auto_start_retry_delays_ms")]
     pub auto_start_retry_delays_ms: Vec<u64>,
+    /// How often the desktop reads the diagnostics for its tray while the event stream is open.
+    #[serde(default = "default_tray_poll_interval_ms")]
+    pub tray_poll_interval_ms: u64,
+    /// Longest wait for one such read: events are not read meanwhile.
+    #[serde(default = "default_tray_poll_timeout_ms")]
+    pub tray_poll_timeout_ms: u64,
+}
+
+fn default_tray_poll_timeout_ms() -> u64 {
+    2_000
+}
+
+fn default_tray_poll_interval_ms() -> u64 {
+    10_000
 }
 
 fn default_rule_expiry_sweep_interval_ms() -> u64 {

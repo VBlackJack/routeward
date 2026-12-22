@@ -34,6 +34,9 @@ ExecStart=/usr/bin/routeward daemon
 ExecStopPost=/usr/bin/routeward cleanup --force --fail-closed-on-crash
 Restart=on-failure
 RestartSec=3s
+# Each routed TCP connection holds two descriptors: the usual soft limit of 1024 would stop at
+# about 500 connections. The hard value keeps the usual systemd default.
+LimitNOFILE=65536:524288
 KillMode=mixed
 TimeoutStopSec=15s
 RuntimeDirectory=routeward

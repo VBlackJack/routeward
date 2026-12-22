@@ -21,13 +21,18 @@ Format follows Keep a Changelog and RouteWard Calendar Versioning (`vYYYY.MMDD.N
 - Protection remembered from the last session gave up after one failed start, for example when a port was still in use. The daemon now tries again up to 5 times within 2 minutes.
 - Windows: a packet larger than the receive buffer stopped the whole interception. The buffer now holds the largest packet, and an oversized one is skipped.
 - Windows: child processes inherited the UDP sockets of the engine, which could keep its ports in use after a stop.
+- Desktop: one local connection reset before it was accepted ended the server behind the window, which stayed unresponsive until the app restarted.
+- Windows tray: the icon and its menu could stay on "Paused" after the protection resumed, or miss a stop from the command line, because the state was only read again when no event arrived for a minute. It is now read every 10 seconds.
+- When the system ran out of file descriptors, each listener of the engine used a full CPU core without a word in the log. It now waits briefly and logs a warning.
+- A direct UDP exchange that fails, or a UDP reply that cannot be handed back to the application on Linux, now logs a warning instead of nothing.
+- Linux service: the file descriptor limit is now 65536. The usual default of 1024 allowed about 500 routed connections.
 - An application that kept a DNS answer longer than the Fake-IP lifetime was cut when it reconnected. Each connection now extends the mapping.
 - Local network cut by the kill switch: traffic whose program cannot be identified, such as Windows file sharing (SMB) sent by the kernel, now follows the address and domain rules, so the supplied local network rule and the "Router and printers" pack apply to it. Direct is accepted only for a named destination, never for a port-only or catch-all rule.
 
 ### Changed
 - Simple mode, Home: shorter page. The number of blocked connections, formerly "Leaks & Blocks Stopped", is now a neutral figure that opens the blocked list; the duplicate badge, card and buttons are gone.
 - Simple mode, My apps and sites: your own rules come first, the rules supplied by RouteWard are folded at the bottom, and the local network pack says when it is already active.
-- One control, Via proxy / Normal connection / Block, in the app cards and in Activity. A choice that only comes from the default action is drawn lighter than yours, and a normal connection is no longer shown in green.
+- One control, Use proxy / Normal connection / Block, in the app cards and in Activity. A choice that only comes from the default action is drawn lighter than yours, and a normal connection is no longer shown in green.
 - Activity: a badge says when the latest connections of an app were blocked, partly blocked, or sent directly although the app is set to the proxy, for example when the proxy fails with the kill switch off. The Blocked filter follows it.
 - Text is never smaller than 12 px. French labels use sentence case and correct plurals.
 - Windows, UDP: with a proxy as default action and `unknownProcessAction` set to block, the datagrams of an unknown program are now really blocked, like its TCP connections; they used to be refused to the program and still sent through the proxy.

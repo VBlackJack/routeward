@@ -52,7 +52,7 @@ use serde::de::DeserializeOwned;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 const COMPONENT_DESKTOP_BRIDGE: &str = "DesktopBridge";
 const BRIDGE_EVENT_CHANNEL_CAPACITY: usize = 256;
@@ -60,6 +60,8 @@ const BRIDGE_EVENT_CHANNEL_CAPACITY: usize = 256;
 const DAEMON_START_POLL_ATTEMPTS: usize = 40;
 const DAEMON_START_POLL_INTERVAL_MS: u64 = 250;
 const OUTAGE_ALERT_COOLDOWN_SECS: u64 = 60;
+/// Reads of the full state before giving up on one that no write overtakes.
+const STATE_READ_ATTEMPTS: usize = 3;
 /// How long the daemon may stay unreachable before the desktop gives the proxy settings back.
 const DAEMON_UNREACHABLE_GRACE_SECS: u64 = 5;
 /// Longest wait for the engine to stop when the app exits while it runs its own daemon.
@@ -247,6 +249,9 @@ pub struct DesktopCommandBridge {
     state: Arc<RwLock<DaemonFullState>>,
     profiles: Arc<RwLock<Vec<ProfileSummary>>>,
     daemon_connected: Arc<AtomicBool>,
+    /// Bumped, under the state lock, by every write of the daemon state: an answer to a read that
+    /// started before is older than the state and is dropped.
+    state_generation: Arc<AtomicU64>,
     subscription_active: Arc<AtomicBool>,
     event_tx: tokio::sync::broadcast::Sender<IpcStreamEvent>,
     daemon_start_guard: Arc<DaemonStartGuard>,
@@ -344,6 +349,7 @@ impl DesktopCommandBridge {
             state: Arc::new(RwLock::new(initial_state)),
             profiles: Arc::new(RwLock::new(initial_profiles)),
             daemon_connected: Arc::new(AtomicBool::new(false)),
+            state_generation: Arc::new(AtomicU64::new(0)),
             subscription_active: Arc::new(AtomicBool::new(false)),
             event_tx,
             daemon_start_guard: Arc::new(DaemonStartGuard::default()),
@@ -566,34 +572,42 @@ impl DesktopCommandBridge {
         let idle_timeout_ms = self.constants.ipc.idle_timeout_ms;
 
         // 1. Fetch full initial state over the same stream before entering Subscribe mode
-        let state_req = IpcRequest {
-            id: generate_ephemeral_token(),
-            command: IpcCommand::GetState,
-        };
-        let mut state_req_bytes = serde_json::to_vec(&state_req).map_err(|e| e.to_string())?;
-        state_req_bytes.push(b'\n');
-        write_half
-            .write_all(&state_req_bytes)
-            .await
-            .map_err(|e| e.to_string())?;
-        write_half.flush().await.map_err(|e| e.to_string())?;
+        for attempt in 1..=STATE_READ_ATTEMPTS {
+            let generation = self.state_generation();
+            let state_req = IpcRequest {
+                id: generate_ephemeral_token(),
+                command: IpcCommand::GetState,
+            };
+            let mut state_req_bytes = serde_json::to_vec(&state_req).map_err(|e| e.to_string())?;
+            state_req_bytes.push(b'\n');
+            write_half
+                .write_all(&state_req_bytes)
+                .await
+                .map_err(|e| e.to_string())?;
+            write_half.flush().await.map_err(|e| e.to_string())?;
 
-        match read_bounded_line(&mut reader, max_line, idle_timeout_ms).await {
-            ReadLineOutcome::Line(line) => {
-                let resp: IpcResponse = serde_json::from_str(&line).map_err(|e| e.to_string())?;
-                if !resp.ok {
-                    return Err(resp
-                        .error
-                        .unwrap_or_else(|| "GetState handshake failed".to_string()));
+            match read_bounded_line(&mut reader, max_line, idle_timeout_ms).await {
+                ReadLineOutcome::Line(line) => {
+                    let resp: IpcResponse =
+                        serde_json::from_str(&line).map_err(|e| e.to_string())?;
+                    if !resp.ok {
+                        return Err(resp
+                            .error
+                            .unwrap_or_else(|| "GetState handshake failed".to_string()));
+                    }
+                    let val = resp
+                        .result
+                        .ok_or_else(|| "GetState returned empty result".to_string())?;
+                    let full_state: DaemonFullState =
+                        serde_json::from_value(val).map_err(|e| e.to_string())?;
+                    // The last answer is applied whatever happened: the cache must not stay empty.
+                    let expected = (attempt < STATE_READ_ATTEMPTS).then_some(generation);
+                    if self.apply_full_state_checked(expected, full_state) {
+                        break;
+                    }
                 }
-                let val = resp
-                    .result
-                    .ok_or_else(|| "GetState returned empty result".to_string())?;
-                let full_state: DaemonFullState =
-                    serde_json::from_value(val).map_err(|e| e.to_string())?;
-                self.apply_full_state(full_state);
+                other => return Err(format!("GetState handshake failed: {other:?}")),
             }
-            other => return Err(format!("GetState handshake failed: {other:?}")),
         }
 
         // 2. Subscribe to real-time events on the same stream
@@ -632,18 +646,67 @@ impl DesktopCommandBridge {
             self.ipc_endpoint_label()
         ));
 
+        let poll_interval = Duration::from_millis(self.constants.ipc.tray_poll_interval_ms.max(1));
+        let mut poll_tick =
+            tokio::time::interval_at(tokio::time::Instant::now() + poll_interval, poll_interval);
+        poll_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let poll_timeout = Duration::from_millis(self.constants.ipc.tray_poll_timeout_ms.max(1));
+        let mut quiet_since = tokio::time::Instant::now();
+
         let loop_res = loop {
-            match read_bounded_line(&mut reader, max_line, sub_timeout_ms).await {
+            // `fill_buf` is cancel safe, unlike the line read that follows it.
+            tokio::select! {
+                _ = poll_tick.tick() => {
+                    // Without a tray there is nothing to keep current. A failure is left to the
+                    // quiet stream check below.
+                    let has_tray = self.tray_notify.lock().is_some();
+                    if has_tray {
+                        let started = tokio::time::Instant::now();
+                        if tokio::time::timeout(poll_timeout, self.poll_diagnostics())
+                            .await
+                            .is_err()
+                        {
+                            // Nothing was read meanwhile: that time is not silence.
+                            quiet_since += started.elapsed();
+                        }
+                        // Events are read before the next poll, however late this one was.
+                        poll_tick.reset();
+                    }
+                    continue;
+                }
+                _ = tokio::time::sleep_until(quiet_since + Duration::from_millis(sub_timeout_ms)) => {
+                    // Heartbeat check via GetDiagnostics when stream is quiet
+                    if let Err(err) = self.poll_diagnostics().await {
+                        break Err(err);
+                    }
+                    quiet_since = tokio::time::Instant::now();
+                    continue;
+                }
+                filled = async { reader.fill_buf().await.map(<[u8]>::len) } => {
+                    if !matches!(filled, Ok(len) if len > 0) {
+                        break Err("IPC event stream closed".to_string());
+                    }
+                }
+            }
+            let outcome = read_bounded_line(&mut reader, max_line, sub_timeout_ms).await;
+            quiet_since = tokio::time::Instant::now();
+            match outcome {
                 ReadLineOutcome::Line(line) => {
                     match serde_json::from_str::<IpcStreamEvent>(&line) {
                         Ok(IpcStreamEvent::Event(ev)) => self.apply_telemetry_event(ev),
                         Ok(IpcStreamEvent::Resync { skipped_events }) => {
-                            if let Ok(fresh) = self
-                                .ipc_client
-                                .call_typed::<DaemonFullState>(IpcCommand::GetState)
-                                .await
-                            {
-                                self.apply_full_state(fresh);
+                            for _ in 0..STATE_READ_ATTEMPTS {
+                                let generation = self.state_generation();
+                                let Ok(fresh) = self
+                                    .ipc_client
+                                    .call_typed::<DaemonFullState>(IpcCommand::GetState)
+                                    .await
+                                else {
+                                    break;
+                                };
+                                if self.apply_full_state_checked(Some(generation), fresh) {
+                                    break;
+                                }
                             }
                             let _ = self
                                 .event_tx
@@ -654,22 +717,8 @@ impl DesktopCommandBridge {
                         }
                     }
                 }
-                ReadLineOutcome::IdleTimeout => {
-                    // Heartbeat check via GetDiagnostics when stream is quiet
-                    match self
-                        .ipc_client
-                        .call_typed::<SystemDiagnostics>(IpcCommand::GetDiagnostics)
-                        .await
-                    {
-                        Ok(mut diag) => {
-                            diag.daemon_connected = true;
-                            self.state.write().diagnostics = diag;
-                            self.notify_tray();
-                        }
-                        Err(err) => break Err(err.to_string()),
-                    }
-                }
-                ReadLineOutcome::Eof
+                ReadLineOutcome::IdleTimeout
+                | ReadLineOutcome::Eof
                 | ReadLineOutcome::LineTooLong
                 | ReadLineOutcome::IoError(_) => {
                     break Err("IPC event stream closed".to_string());
@@ -680,16 +729,59 @@ impl DesktopCommandBridge {
         loop_res
     }
 
-    fn apply_full_state(&self, mut full_state: DaemonFullState) {
+    fn state_generation(&self) -> u64 {
+        self.state_generation.load(Ordering::SeqCst)
+    }
+
+    /// Reads the diagnostics and updates the tray and the UI when protection changed.
+    async fn poll_diagnostics(&self) -> Result<(), String> {
+        let generation = self.state_generation();
+        let mut diag = self
+            .ipc_client
+            .call_typed::<SystemDiagnostics>(IpcCommand::GetDiagnostics)
+            .await
+            .map_err(|err| err.to_string())?;
+        diag.daemon_connected = true;
+        diag.active_locale = self.i18n.get_locale();
+        let changed = {
+            let mut st = self.state.write();
+            if self.state_generation() != generation {
+                return Ok(());
+            }
+            let was_connected = self.daemon_connected.swap(true, Ordering::SeqCst);
+            let changed = !was_connected
+                || st.diagnostics.running != diag.running
+                || st.diagnostics.paused_until_epoch_ms != diag.paused_until_epoch_ms;
+            st.diagnostics = diag;
+            changed
+        };
+        if changed {
+            self.notify_tray();
+            self.emit_resync();
+        }
+        Ok(())
+    }
+
+    /// Replaces the cached state, unless `expected` is a generation that is no longer current.
+    /// Returns whether it did.
+    fn apply_full_state_checked(
+        &self,
+        expected: Option<u64>,
+        mut full_state: DaemonFullState,
+    ) -> bool {
         full_state.diagnostics.daemon_connected = true;
         full_state.diagnostics.active_locale = self.i18n.get_locale();
         let new_running = full_state.diagnostics.running;
-        let was_connected = self.daemon_connected.swap(true, Ordering::SeqCst);
-        let prev_running = {
+        let (was_connected, prev_running) = {
             let mut st = self.state.write();
+            if expected.is_some_and(|generation| generation != self.state_generation()) {
+                return false;
+            }
+            self.state_generation.fetch_add(1, Ordering::SeqCst);
+            let was_connected = self.daemon_connected.swap(true, Ordering::SeqCst);
             let prev = st.diagnostics.running;
             *st = full_state;
-            prev
+            (was_connected, prev)
         };
         if !was_connected {
             self.log_info(format!(
@@ -707,6 +799,7 @@ impl DesktopCommandBridge {
         }
         self.reapply_healed_settings_if_protecting(new_running);
         self.notify_tray();
+        true
     }
 
     /// Once the protection answers again with the engine running, puts back exactly the
@@ -786,9 +879,11 @@ impl DesktopCommandBridge {
     }
 
     fn mark_disconnected(&self) {
-        let was_connected = self.daemon_connected.swap(false, Ordering::SeqCst);
+        let was_connected;
         {
             let mut st = self.state.write();
+            self.state_generation.fetch_add(1, Ordering::SeqCst);
+            was_connected = self.daemon_connected.swap(false, Ordering::SeqCst);
             st.diagnostics.daemon_connected = false;
             st.diagnostics.running = false;
             // Nothing is known about an unreachable daemon.
@@ -886,12 +981,18 @@ impl DesktopCommandBridge {
     }
 
     pub async fn refresh_state(&self) -> DaemonFullState {
-        if let Ok(fresh) = self
-            .call_daemon::<DaemonFullState>(IpcCommand::GetState)
-            .await
-        {
-            self.apply_full_state(fresh);
-            return self.state.read().clone();
+        for _ in 0..STATE_READ_ATTEMPTS {
+            let generation = self.state_generation();
+            let Ok(fresh) = self
+                .call_daemon::<DaemonFullState>(IpcCommand::GetState)
+                .await
+            else {
+                break;
+            };
+            // An answer overtaken by another write may miss what the caller just changed.
+            if self.apply_full_state_checked(Some(generation), fresh) {
+                break;
+            }
         }
         self.state.read().clone()
     }
@@ -1515,7 +1616,11 @@ impl DesktopCommandBridge {
             Ok(mut diag) => {
                 diag.daemon_connected = true;
                 diag.active_locale = self.i18n.get_locale();
-                self.state.write().diagnostics = diag.clone();
+                {
+                    let mut st = self.state.write();
+                    self.state_generation.fetch_add(1, Ordering::SeqCst);
+                    st.diagnostics = diag.clone();
+                }
                 self.emit_resync();
                 self.notify_tray();
                 Ok(diag)
