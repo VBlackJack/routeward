@@ -192,7 +192,7 @@
       },
       "usecase": {
         "applied": "Scénario appliqué",
-        "applied_direct_no_proxy": "Scénario appliqué sans proxy : ajoutez un proxy dans \"Mon Proxy\" pour masquer votre adresse IP",
+        "applied_direct_no_proxy": "Scénario appliqué sans proxy : ajoutez un proxy dans \"Mon proxy\" pour masquer votre adresse IP",
         "already_applied": "Ce scénario est déjà appliqué"
       },
       "engine": {
@@ -1782,7 +1782,7 @@
       "appBlockedBySimpleRule": {
         "title": "{{app}} est bloqué par une règle que vous avez définie",
         "body": "Vous, ou un assistant de configuration, avez réglé {{app}} sur Bloqué.",
-        "fix": "Réglez l'application sur Direct ou Via le proxy dans la page Applications, ou débloquez-la depuis l'onglet Bloqué."
+        "fix": "Réglez l'application sur Connexion normale ou Via le proxy dans Mes apps et sites, ou débloquez-la depuis l'onglet Bloqué."
       },
       "appBlockedByPack": {
         "title": "{{app}} est bloqué par un pack de protection",

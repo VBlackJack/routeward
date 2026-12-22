@@ -2124,7 +2124,7 @@ struct FakeDaemon {
     diagnostics_reads: std::sync::atomic::AtomicUsize,
     /// How many of the next `GetState` answers are taken at once and sent only once released,
     /// oldest first.
-    states_to_hold: std::sync::atomic::AtomicUsize,
+    states_to_hold: parking_lot::Mutex<usize>,
     /// When set, `GetDiagnostics` is never answered.
     diagnostics_hang: std::sync::atomic::AtomicBool,
     state_held: tokio::sync::Notify,
@@ -2146,12 +2146,13 @@ async fn serve_fake_daemon_connection(stream: IpcStream, daemon: Arc<FakeDaemon>
         let response = match request.command {
             IpcCommand::GetState => {
                 let answer = daemon.state.lock().clone();
-                let held = daemon.states_to_hold.fetch_update(
-                    Ordering::SeqCst,
-                    Ordering::SeqCst,
-                    |count| count.checked_sub(1),
-                );
-                if held.is_ok() {
+                let held = {
+                    let mut count = daemon.states_to_hold.lock();
+                    let held = *count > 0;
+                    *count = count.saturating_sub(1);
+                    held
+                };
+                if held {
                     daemon.state_held.notify_one();
                     daemon.release_state.notified().await;
                 }
@@ -2279,9 +2280,7 @@ async fn tray_follows_the_daemon_while_events_never_stop() {
 #[tokio::test]
 async fn a_read_older_than_a_user_action_is_dropped() {
     let (bridge, daemon) = bridge_with_fake_daemon("late-read");
-    daemon
-        .states_to_hold
-        .store(1, std::sync::atomic::Ordering::SeqCst);
+    *daemon.states_to_hold.lock() = 1;
     let reader = Arc::clone(&bridge);
     let late = tokio::spawn(async move { reader.refresh_state().await });
     state_is_held(&daemon).await;
@@ -2297,9 +2296,7 @@ async fn a_read_older_than_a_user_action_is_dropped() {
 #[tokio::test]
 async fn a_save_returns_its_rule_although_an_older_read_lands_in_between() {
     let (bridge, daemon) = bridge_with_fake_daemon("save-race");
-    daemon
-        .states_to_hold
-        .store(2, std::sync::atomic::Ordering::SeqCst);
+    *daemon.states_to_hold.lock() = 2;
     let reader = Arc::clone(&bridge);
     let older = tokio::spawn(async move { reader.refresh_state().await });
     state_is_held(&daemon).await;

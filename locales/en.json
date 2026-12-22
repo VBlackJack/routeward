@@ -192,7 +192,7 @@
       },
       "usecase": {
         "applied": "Scenario applied",
-        "applied_direct_no_proxy": "Scenario applied without a proxy: add a proxy in \"My Proxy\" to hide your IP address",
+        "applied_direct_no_proxy": "Scenario applied without a proxy: add a proxy in \"My proxy\" to hide your IP address",
         "already_applied": "This scenario is already applied"
       },
       "engine": {
@@ -1782,7 +1782,7 @@
       "appBlockedBySimpleRule": {
         "title": "{{app}} is blocked by a rule you set",
         "body": "You, or a setup assistant, set {{app}} to Blocked.",
-        "fix": "Set the app to Direct or Via proxy in the Apps page, or unblock it from the Blocked tab."
+        "fix": "Set the app to Normal connection or Use proxy in My apps and sites, or unblock it from the Blocked tab."
       },
       "appBlockedByPack": {
         "title": "{{app}} is blocked by a protection pack",

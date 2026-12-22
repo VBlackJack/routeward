@@ -31,7 +31,7 @@ Format follows Keep a Changelog and RouteWard Calendar Versioning (`vYYYY.MMDD.N
 ### Changed
 - Simple mode, Home: shorter page. The number of blocked connections, formerly "Leaks & Blocks Stopped", is now a neutral figure that opens the blocked list; the duplicate badge, card and buttons are gone.
 - Simple mode, My apps and sites: your own rules come first, the rules supplied by RouteWard are folded at the bottom, and the local network pack says when it is already active.
-- One control, Via proxy / Normal connection / Block, in the app cards and in Activity. A choice that only comes from the default action is drawn lighter than yours, and a normal connection is no longer shown in green.
+- One control, Use proxy / Normal connection / Block, in the app cards and in Activity. A choice that only comes from the default action is drawn lighter than yours, and a normal connection is no longer shown in green.
 - Activity: a badge says when the latest connections of an app were blocked, partly blocked, or sent directly although the app is set to the proxy, for example when the proxy fails with the kill switch off. The Blocked filter follows it.
 - Text is never smaller than 12 px. French labels use sentence case and correct plurals.
 - Windows, UDP: with a proxy as default action and `unknownProcessAction` set to block, the datagrams of an unknown program are now really blocked, like its TCP connections; they used to be refused to the program and still sent through the proxy.
