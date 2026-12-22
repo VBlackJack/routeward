@@ -45,7 +45,7 @@ export const SiteRoutingTester: React.FC<SiteRoutingTesterProps> = ({
     >
       <div className="flex items-center gap-2 text-xs font-bold text-tf-primary">
         <Globe className="h-4 w-4 text-tf-cyan" />
-        <span>{t('rules.simple.tester_title')}</span>
+        <h3>{t('rules.simple.tester_title')}</h3>
       </div>
       <div className="flex flex-wrap gap-2">
         <input
@@ -64,7 +64,7 @@ export const SiteRoutingTester: React.FC<SiteRoutingTesterProps> = ({
           {t('rules.simple.tester_button')}
         </button>
       </div>
-      <p className="text-[11px] text-tf-secondary">
+      <p className="text-xs text-tf-secondary">
         {t('rules.simple.tester_hosts_hint')}
       </p>
       {simpleSiteResults.map(
@@ -74,11 +74,11 @@ export const SiteRoutingTester: React.FC<SiteRoutingTesterProps> = ({
               key={entry.host}
               className="tf-surface-alt flex flex-wrap items-center gap-2.5 px-3 py-2 text-xs"
             >
-              <span className="font-mono text-[11px] font-semibold text-tf-primary">
+              <span className="font-mono text-xs font-semibold text-tf-primary">
                 {entry.host}
               </span>
               <span
-                className={`rounded px-2.5 py-0.5 text-[11px] font-bold ${
+                className={`rounded px-2.5 py-0.5 text-xs font-bold ${
                   entry.result.action.type === 'block'
                     ? 'bg-tf-red/20 text-tf-primary'
                     : entry.result.action.type === 'direct'

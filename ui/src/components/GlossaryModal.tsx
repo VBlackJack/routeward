@@ -90,7 +90,7 @@ export const GlossaryModal: React.FC<GlossaryModalProps> = ({
                 }`}
               >
                 <div className="rounded-tf-sm border border-tf-green/30 bg-tf-bg/70 p-2.5 text-xs">
-                  <div className="mb-1 flex items-center gap-1.5 text-[10px] font-bold uppercase text-tf-green">
+                  <div className="mb-1 flex items-center gap-1.5 text-xs font-bold uppercase text-tf-green">
                     <Sparkles className="h-3 w-3" />
                     <span>{t('app.experience_mode.simple')}</span>
                   </div>
@@ -100,11 +100,11 @@ export const GlossaryModal: React.FC<GlossaryModalProps> = ({
                 </div>
                 {showExpertColumn && (
                   <div className="rounded-tf-sm border border-tf-cyan/30 bg-tf-bg/70 p-2.5 text-xs">
-                    <div className="mb-1 flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase text-tf-cyan">
+                    <div className="mb-1 flex items-center gap-1.5 font-mono text-xs font-bold uppercase text-tf-cyan">
                       <Terminal className="h-3 w-3" />
                       <span>{t('app.experience_mode.expert')}</span>
                     </div>
-                    <p className="font-mono text-[11px] leading-relaxed text-tf-secondary">
+                    <p className="font-mono text-xs leading-relaxed text-tf-secondary">
                       {t(`glossary.items.${key}.expert`)}
                     </p>
                   </div>

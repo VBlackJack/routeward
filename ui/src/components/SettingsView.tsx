@@ -292,7 +292,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div className="text-xs font-semibold text-tf-primary">
                 {t('settings.general.theme_label')}
               </div>
-              <div className="mt-0.5 text-[11px] text-tf-secondary">
+              <div className="mt-0.5 text-xs text-tf-secondary">
                 {activePaletteDisplayName} ({activeAccent})
               </div>
             </div>
@@ -313,7 +313,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="text-xs font-semibold text-tf-primary">
               {t('settings.general.help_title')}
             </div>
-            <div className="mt-0.5 text-[11px] text-tf-secondary">
+            <div className="mt-0.5 text-xs text-tf-secondary">
               {t('settings.general.help_desc')}
             </div>
           </div>
@@ -359,7 +359,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div className="flex items-center gap-2 text-xs font-bold text-tf-primary">
                   <span>{t('settings.security.simple_shield_title')}</span>
                   <span
-                    className={`rounded-tf-sm px-2 py-0.5 text-[10px] font-semibold ${
+                    className={`rounded-tf-sm px-2 py-0.5 text-xs font-semibold ${
                       allShieldsActive
                         ? 'bg-tf-green/20 text-tf-green'
                         : 'bg-tf-orange/20 text-tf-orange'
@@ -370,7 +370,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       : t('settings.security.simple_shield_off')}
                   </span>
                 </div>
-                <div className="mt-1 text-[11px] text-tf-secondary">
+                <div className="mt-1 text-xs text-tf-secondary">
                   {t('settings.security.simple_shield_desc')}
                 </div>
               </div>
@@ -393,7 +393,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     {t('dashboard.security_shield.panel.killswitch_title')}
                     <HelpTooltip text={t('dashboard.tooltips.killswitch')} />
                   </div>
-                  <div className="text-[11px] text-tf-secondary">
+                  <div className="text-xs text-tf-secondary">
                     {t('dashboard.security_shield.panel.killswitch_desc')}
                   </div>
                 </div>
@@ -419,7 +419,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     {t('dashboard.security_shield.panel.udp_guard_title')}
                     <HelpTooltip text={t('dashboard.tooltips.udp_guard')} />
                   </div>
-                  <div className="text-[11px] text-tf-secondary">
+                  <div className="text-xs text-tf-secondary">
                     {t('dashboard.security_shield.panel.udp_guard_desc')}
                   </div>
                 </div>
@@ -445,7 +445,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     {t('dashboard.security_shield.panel.dns_guard_title')}
                     <HelpTooltip text={t('dashboard.tooltips.dns_guard')} />
                   </div>
-                  <div className="text-[11px] text-tf-secondary">
+                  <div className="text-xs text-tf-secondary">
                     {t('dashboard.security_shield.panel.dns_guard_desc')}
                   </div>
                 </div>
@@ -470,7 +470,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div className="text-xs font-bold text-tf-primary">
                     {t('settings.security.block_quic_title')}
                   </div>
-                  <div className="text-[11px] text-tf-secondary">
+                  <div className="text-xs text-tf-secondary">
                     {t('settings.security.block_quic_desc')}
                   </div>
                 </div>
@@ -495,7 +495,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div className="text-xs font-bold text-tf-primary">
                     {t('settings.security.block_dot_title')}
                   </div>
-                  <div className="text-[11px] text-tf-secondary">
+                  <div className="text-xs text-tf-secondary">
                     {t('settings.security.block_dot_desc')}
                   </div>
                 </div>
@@ -536,7 +536,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="text-xs font-semibold text-tf-primary">
               {t('settings.system.autostart_title')}
             </div>
-            <div className="mt-0.5 text-[11px] text-tf-secondary">
+            <div className="mt-0.5 text-xs text-tf-secondary">
               {t('settings.system.autostart_desc')}
             </div>
           </div>
@@ -572,7 +572,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <FolderKanban className="h-3.5 w-3.5 text-tf-accent" />
                   <span>{t('settings.profiles.title')}</span>
                 </div>
-                <div className="mt-0.5 text-[11px] text-tf-secondary">
+                <div className="mt-0.5 text-xs text-tf-secondary">
                   {t('settings.profiles.subtitle')}
                 </div>
               </div>
@@ -620,12 +620,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <div className="flex items-center gap-1.5 font-semibold text-tf-primary">
                         <span className="truncate">{prof.name}</span>
                         {prof.active && (
-                          <span className="rounded bg-tf-accent/20 px-1.5 py-0.5 text-[10px] font-bold text-tf-primary">
+                          <span className="rounded bg-tf-accent/20 px-1.5 py-0.5 text-xs font-bold text-tf-primary">
                             {t('settings.profiles.active_badge')}
                           </span>
                         )}
                       </div>
-                      <div className="text-[10px] text-tf-secondary">
+                      <div className="text-xs text-tf-secondary">
                         {t('settings.profiles.proxies_count', {
                           count: prof.proxyCount
                         })}{' '}
@@ -642,7 +642,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           onClick={() => {
                             void onSwitchNamedProfile(prof.profileId);
                           }}
-                          className="tf-surface-alt px-2.5 py-1 text-[11px] font-semibold text-tf-cyan hover:border-tf-cyan"
+                          className="tf-surface-alt px-2.5 py-1 text-xs font-semibold text-tf-cyan hover:border-tf-cyan"
                         >
                           {t('settings.profiles.switch_button')}
                         </button>
@@ -676,7 +676,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <Wifi className="h-3.5 w-3.5 text-tf-cyan" />
                       <span>{t('settings.profiles.auto_network_title')}</span>
                     </div>
-                    <div className="text-[11px] text-tf-secondary">
+                    <div className="text-xs text-tf-secondary">
                       {currentNetworkName
                         ? t('settings.profiles.auto_network_current', {
                             name: currentNetworkName
@@ -724,7 +724,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       return (
                         <span
                           key={netName}
-                          className="inline-flex items-center gap-2 rounded-tf-md border border-tf-border bg-tf-surface px-2.5 py-1 text-[11px]"
+                          className="inline-flex items-center gap-2 rounded-tf-md border border-tf-border bg-tf-surface px-2.5 py-1 text-xs"
                         >
                           <span className="font-mono text-tf-cyan">{netName}</span>
                           <span className="text-tf-secondary">→</span>
@@ -757,7 +757,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div className="text-xs font-semibold text-tf-primary">
                   {t('settings.system.reset_title')}
                 </div>
-                <div className="mt-0.5 text-[11px] text-tf-secondary">
+                <div className="mt-0.5 text-xs text-tf-secondary">
                   {t('settings.system.reset_desc')}
                 </div>
               </div>
@@ -775,7 +775,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </button>
                 <div
                   id="reset-defaults-offline-hint"
-                  className="max-w-xs text-right text-[11px] text-tf-secondary"
+                  className="max-w-xs text-right text-xs text-tf-secondary"
                 >
                   {t('settings.system.reset_offline_hint')}
                 </div>
@@ -827,7 +827,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div className="text-xs font-semibold text-tf-primary">
                 {t('settings.system.advanced_tools_title')}
               </div>
-              <div className="text-[11px] text-tf-secondary">
+              <div className="text-xs text-tf-secondary">
                 {t('settings.system.advanced_tools_desc')}
               </div>
             </div>
@@ -853,7 +853,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div className="text-xs font-semibold text-tf-primary">
                     {t('settings.system.system_proxy_label')}
                   </div>
-                  <div className="mt-0.5 text-[11px] text-tf-secondary">
+                  <div className="mt-0.5 text-xs text-tf-secondary">
                     {t('app.system_proxy.tooltip')}
                   </div>
                 </div>
@@ -879,7 +879,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div className="text-xs font-semibold text-tf-primary">
                     {t('settings.system.launcher_title')}
                   </div>
-                  <div className="mt-0.5 text-[11px] text-tf-secondary">
+                  <div className="mt-0.5 text-xs text-tf-secondary">
                     {t('settings.system.launcher_desc')}
                   </div>
                 </div>
@@ -899,11 +899,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div className="text-xs font-semibold text-tf-primary">
                     {t('settings.system.pac_title')}
                   </div>
-                  <div className="mt-0.5 text-[11px] text-tf-secondary">
+                  <div className="mt-0.5 text-xs text-tf-secondary">
                     {t('settings.system.pac_desc')}
                   </div>
                   <div className="mt-1.5 flex items-center gap-2">
-                    <code className="truncate rounded bg-tf-bg px-2 py-0.5 font-mono text-[11px] text-tf-cyan">
+                    <code className="truncate rounded bg-tf-bg px-2 py-0.5 font-mono text-xs text-tf-cyan">
                       {pacUrl}
                     </code>
                     <button
@@ -917,7 +917,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           .then(() => onCopyPacUrl?.(pacUrl))
                           .catch(() => {});
                       }}
-                      className="inline-flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold text-tf-secondary hover:bg-tf-surface hover:text-tf-primary"
+                      className="inline-flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-xs font-semibold text-tf-secondary hover:bg-tf-surface hover:text-tf-primary"
                     >
                       <Copy className="h-3 w-3" />
                       <span>{t('settings.system.pac_copy')}</span>
@@ -979,7 +979,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div className="text-xs font-semibold text-tf-primary">
                     {t('settings.system.profile_title')}
                   </div>
-                  <div className="mt-0.5 text-[11px] text-tf-secondary">
+                  <div className="mt-0.5 text-xs text-tf-secondary">
                     {t('settings.system.profile_desc')}
                   </div>
                 </div>
@@ -1107,7 +1107,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {diagSubtab === 'overview' && (
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 <div className="tf-surface-alt p-3">
-                  <div className="text-[11px] uppercase text-tf-secondary">
+                  <div className="text-xs uppercase text-tf-secondary">
                     {t('dashboard.system.status.os_label')}
                   </div>
                   <div className="mt-1 font-mono text-sm font-bold text-tf-primary">
@@ -1115,7 +1115,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </div>
                 <div className="tf-surface-alt p-3">
-                  <div className="text-[11px] uppercase text-tf-secondary">
+                  <div className="text-xs uppercase text-tf-secondary">
                     {t('dashboard.system.status.relay_tcp_label')}
                   </div>
                   <div className="mt-1 flex items-center gap-1.5 font-mono text-sm font-bold text-tf-cyan">
@@ -1124,7 +1124,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </div>
                 <div className="tf-surface-alt p-3">
-                  <div className="text-[11px] uppercase text-tf-secondary">
+                  <div className="text-xs uppercase text-tf-secondary">
                     {t('dashboard.system.status.relay_http_label')}
                   </div>
                   <div className="mt-1 font-mono text-sm font-bold text-tf-orange">
@@ -1132,7 +1132,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </div>
                 <div className="tf-surface-alt p-3">
-                  <div className="text-[11px] uppercase text-tf-secondary">
+                  <div className="text-xs uppercase text-tf-secondary">
                     {t('dashboard.system.status.dns_server_label')}
                   </div>
                   <div className="mt-1 font-mono text-sm font-bold text-tf-green">
@@ -1141,7 +1141,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
                 {daemonIdentity.map((item) => (
                   <div key={item.label} className="tf-surface-alt p-3">
-                    <div className="text-[11px] uppercase text-tf-secondary">
+                    <div className="text-xs uppercase text-tf-secondary">
                       {t(item.label)}
                     </div>
                     <div className="mt-1 font-mono text-sm font-bold text-tf-primary">

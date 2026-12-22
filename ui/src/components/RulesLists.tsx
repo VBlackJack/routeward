@@ -14,17 +14,57 @@
  * limitations under the License.
  */
 
-import React from 'react';
+import React, { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowDown, ArrowUp, Edit3 } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  ChevronDown,
+  ChevronRight,
+  Edit3
+} from 'lucide-react';
 import { UI_CONFIG } from '../config/constants';
+import {
+  getBuiltinRuleText,
+  getRuleDisplayName,
+  isBuiltinRule
+} from '../services/builtinRules';
 import { findShadowingRule } from '../services/friendly';
 import type { RoutingRule } from '../types/routeward';
 import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 import { TemporaryRuleBadge } from './TemporaryRuleBadge';
 
+/** Says which rule wins over this one, and offers to move this one before it. */
+const OverriddenWarning: React.FC<{
+  rule: RoutingRule;
+  blocker: RoutingRule;
+  onAddRule: (rule: RoutingRule) => void;
+}> = ({ rule, blocker, onAddRule }) => {
+  const { t } = useTranslation();
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+      <span className="font-semibold text-tf-orange">
+        {t('rules.simple.shadowed_warning', {
+          blocker: getRuleDisplayName(blocker, t)
+        })}
+      </span>
+      <button
+        type="button"
+        onClick={() =>
+          onAddRule({ ...rule, priority: Math.max(1, blocker.priority - 1) })
+        }
+        className="rounded bg-tf-orange/20 px-2 py-0.5 text-xs font-bold text-tf-primary hover:bg-tf-orange/30"
+      >
+        {t('rules.simple.promote_first')}
+      </button>
+    </div>
+  );
+};
+
 interface SimpleRulesListProps {
   rules: RoutingRule[];
+  /** Every saved rule, so that an overriding rule shipped by RouteWard is still reported. */
+  allRules: RoutingRule[];
   armedDeleteRuleId: string | null;
   setArmedDeleteRuleId: (id: string | null) => void;
   onToggleRule: (ruleId: string) => void;
@@ -36,6 +76,7 @@ interface SimpleRulesListProps {
 /** Plain-language list of the custom rules (Simple mode). */
 export const SimpleRulesList: React.FC<SimpleRulesListProps> = ({
   rules,
+  allRules,
   armedDeleteRuleId,
   setArmedDeleteRuleId,
   onToggleRule,
@@ -50,12 +91,7 @@ export const SimpleRulesList: React.FC<SimpleRulesListProps> = ({
       <h3 className="text-sm font-bold text-tf-primary">
         {t('rules.simple.custom_rules_title')}
       </h3>
-      {rules.length === 0 ? (
-        <p className="py-4 text-center text-xs text-tf-secondary">
-          {t('rules.simple.custom_rules_empty')}
-        </p>
-      ) : (
-        <div className="divide-y divide-tf-border">
+      <div className="divide-y divide-tf-border">
           {rules.map((rule) => {
             const namedTargets = [
               ...rule.processPatterns,
@@ -80,7 +116,7 @@ export const SimpleRulesList: React.FC<SimpleRulesListProps> = ({
                   ]
                 : [])
             ];
-            const blocker = findShadowingRule(rule, rules);
+            const blocker = findShadowingRule(rule, allRules);
             return (
               <div
                 key={rule.id}
@@ -101,37 +137,19 @@ export const SimpleRulesList: React.FC<SimpleRulesListProps> = ({
                       {rule.name}
                       <TemporaryRuleBadge expiresAt={rule.expiresAt} />
                     </div>
-                    <div className="font-mono text-[11px] text-tf-secondary">
+                    <div className="font-mono text-xs text-tf-secondary">
                       {targetSummary.length > 0
                         ? targetSummary.join(', ')
                         : t('rules.table.targets.any')}
                     </div>
                     {blocker && (
-                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
-                        <span className="font-semibold text-tf-orange">
-                          {t('rules.simple.shadowed_warning', {
-                            blocker: blocker.name
-                          })}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onAddRule({
-                              ...rule,
-                              priority: Math.max(1, blocker.priority - 1)
-                            })
-                          }
-                          className="rounded bg-tf-orange/20 px-2 py-0.5 text-[10px] font-bold text-tf-primary hover:bg-tf-orange/30"
-                        >
-                          {t('rules.simple.promote_first')}
-                        </button>
-                      </div>
+                      <OverriddenWarning rule={rule} blocker={blocker} onAddRule={onAddRule} />
                     )}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
                   <span
-                    className={`rounded px-2.5 py-0.5 text-[11px] font-bold ${
+                    className={`rounded px-2.5 py-0.5 text-xs font-bold ${
                       rule.action.type === 'block'
                         ? 'bg-tf-red/20 text-tf-primary'
                         : rule.action.type === 'direct'
@@ -171,8 +189,96 @@ export const SimpleRulesList: React.FC<SimpleRulesListProps> = ({
               </div>
             );
           })}
-        </div>
-      )}
+      </div>
+    </div>
+  );
+};
+
+interface BuiltinRulesGroupProps {
+  rules: RoutingRule[];
+  /** Every saved rule, to report one that overrides a supplied rule. */
+  allRules: RoutingRule[];
+  onAddRule: (rule: RoutingRule) => void;
+  onToggleRule: (ruleId: string) => void;
+  openEditRuleModal: (rule: RoutingRule) => void;
+}
+
+/** Rules shipped by RouteWard, folded away under the user's own content (Simple mode). */
+export const BuiltinRulesGroup: React.FC<BuiltinRulesGroupProps> = ({
+  rules,
+  allRules,
+  onAddRule,
+  onToggleRule,
+  openEditRuleModal
+}) => {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const listId = useId();
+
+  return (
+    <div className="tf-card space-y-3 p-5">
+      <h3 className="text-sm font-bold text-tf-primary">
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={listId}
+          onClick={() => setOpen((value) => !value)}
+          className="flex w-full items-center gap-2 text-left"
+        >
+          {open ? (
+            <ChevronDown className="h-4 w-4 shrink-0" />
+          ) : (
+            <ChevronRight className="h-4 w-4 shrink-0" />
+          )}
+          {t('rules.builtin.title', { count: rules.length })}
+        </button>
+      </h3>
+      <div id={listId} hidden={!open} className="divide-y divide-tf-border">
+        {rules.map((rule) => {
+          const text = getBuiltinRuleText(rule);
+          const name = getRuleDisplayName(rule, t);
+          const blocker = findShadowingRule(rule, allRules);
+          return (
+            <div
+              key={rule.id}
+              className={`flex flex-wrap items-center justify-between gap-3 py-3 ${
+                !rule.enabled ? 'opacity-50' : ''
+              }`}
+            >
+              <div className="flex min-w-0 flex-1 items-center gap-3">
+                <input
+                  name={`rule-enabled-${rule.id}`}
+                  type="checkbox"
+                  checked={rule.enabled}
+                  onChange={() => onToggleRule(rule.id)}
+                  aria-label={`${t('rules.table.enabled.toggle_aria')}: ${name}`}
+                  className="h-4 w-4 shrink-0 cursor-pointer accent-tf-accent"
+                />
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-tf-primary">{name}</div>
+                  {text && (
+                    <div className="text-xs text-tf-secondary">
+                      {t(rule.enabled ? text.descKey : 'rules.builtin.off')}
+                    </div>
+                  )}
+                  {blocker && (
+                    <OverriddenWarning rule={rule} blocker={blocker} onAddRule={onAddRule} />
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => openEditRuleModal(rule)}
+                className="rounded p-1.5 text-tf-secondary hover:bg-tf-surface-alt hover:text-tf-primary tf-icon-only"
+                title={t('rules.table.controls.edit')}
+                aria-label={`${t('rules.table.controls.edit')}: ${name}`}
+              >
+                <Edit3 className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 };
@@ -203,7 +309,7 @@ export const ExpertRulesTable: React.FC<ExpertRulesTableProps> = ({
     <div className="tf-card overflow-hidden">
       <div className="overflow-x-auto">
         <table className="w-full text-left text-xs">
-          <thead className="border-b border-tf-border bg-tf-surface-alt text-[11px] uppercase tracking-wider text-tf-secondary">
+          <thead className="border-b border-tf-border bg-tf-surface-alt text-xs uppercase tracking-wider text-tf-secondary">
             <tr>
               <th className="whitespace-nowrap px-3 py-3">
                 {t('rules.table.enabled.header')}
@@ -251,19 +357,24 @@ export const ExpertRulesTable: React.FC<ExpertRulesTableProps> = ({
                 </td>
                 <td className="min-w-[160px] px-3 py-3 font-semibold text-tf-primary">
                   {rule.name}
+                  {isBuiltinRule(rule) && (
+                    <span className="ml-2 rounded bg-tf-surface-alt px-1.5 py-0.5 text-xs font-medium text-tf-secondary">
+                      {t('rules.builtin.label')}
+                    </span>
+                  )}
                   <TemporaryRuleBadge expiresAt={rule.expiresAt} />
                 </td>
-                <td className="px-3 py-3 font-mono text-[11px] text-tf-secondary">
+                <td className="px-3 py-3 font-mono text-xs text-tf-secondary">
                   {rule.processPatterns.length > 0
                     ? rule.processPatterns.join(', ')
                     : t('rules.table.processes.any')}
                 </td>
-                <td className="px-3 py-3 font-mono text-[11px] text-tf-secondary">
+                <td className="px-3 py-3 font-mono text-xs text-tf-secondary">
                   {[...rule.domainPatterns, ...rule.ipCidrs].length > 0
                     ? [...rule.domainPatterns, ...rule.ipCidrs].join(', ')
                     : t('rules.table.targets.any')}
                 </td>
-                <td className="px-3 py-3 font-mono text-[11px] text-tf-secondary">
+                <td className="px-3 py-3 font-mono text-xs text-tf-secondary">
                   {rule.portRanges.length > 0
                     ? rule.portRanges
                         .map((r) =>
@@ -276,7 +387,7 @@ export const ExpertRulesTable: React.FC<ExpertRulesTableProps> = ({
                 </td>
                 <td className="whitespace-nowrap px-3 py-3">
                   <span
-                    className={`inline-flex items-center whitespace-nowrap rounded px-2 py-0.5 font-mono text-[11px] font-bold ${
+                    className={`inline-flex items-center whitespace-nowrap rounded px-2 py-0.5 font-mono text-xs font-bold ${
                       rule.action.type === 'block'
                         ? 'bg-tf-red/20 text-tf-primary'
                         : rule.action.type === 'direct'

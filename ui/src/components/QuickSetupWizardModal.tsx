@@ -536,7 +536,7 @@ export const QuickSetupWizardModal: React.FC<QuickSetupWizardModalProps> = ({
                 <h2 id={titleId} className="text-base font-bold text-tf-primary">
                   {t('wizard.modal.title')}
                 </h2>
-                <span className="rounded bg-tf-surface-alt px-2 py-0.5 font-mono text-[10px] font-bold text-tf-primary">
+                <span className="rounded bg-tf-surface-alt px-2 py-0.5 font-mono text-xs font-bold text-tf-primary">
                   {t('wizard.modal.step_indicator')} {step}/{TOTAL_WIZARD_STEPS}
                 </span>
               </div>
@@ -619,7 +619,7 @@ export const QuickSetupWizardModal: React.FC<QuickSetupWizardModalProps> = ({
                     <div className="text-xs font-bold text-tf-primary">
                       {item.title}
                     </div>
-                    <div className="mt-0.5 text-[11px] text-tf-secondary">
+                    <div className="mt-0.5 text-xs text-tf-secondary">
                       {item.desc}
                     </div>
                   </div>
@@ -646,7 +646,7 @@ export const QuickSetupWizardModal: React.FC<QuickSetupWizardModalProps> = ({
                     <div className="font-bold text-tf-primary">
                       {t('wizard.modal.step2_use_existing')}
                     </div>
-                    <div className="mt-0.5 font-mono text-[11px] text-tf-cyan">
+                    <div className="mt-0.5 font-mono text-xs text-tf-cyan">
                       {`${enabledExistingProxies[0].name} (${enabledExistingProxies[0].protocol.toUpperCase()} - ${enabledExistingProxies[0].host}:${enabledExistingProxies[0].port})`}
                     </div>
                   </div>
@@ -658,7 +658,7 @@ export const QuickSetupWizardModal: React.FC<QuickSetupWizardModalProps> = ({
                         onClick={() => {
                           void handleTestProxyInWizard();
                         }}
-                        className="tf-surface flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-tf-cyan hover:border-tf-cyan disabled:opacity-60"
+                        className="tf-surface flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-tf-cyan hover:border-tf-cyan disabled:opacity-60"
                       >
                         <Activity className="h-3.5 w-3.5" />
                         {testingExisting
@@ -671,7 +671,7 @@ export const QuickSetupWizardModal: React.FC<QuickSetupWizardModalProps> = ({
                 </div>
                 {existingTestFeedback && (
                   <p
-                    className={`text-[11px] font-semibold ${
+                    className={`text-xs font-semibold ${
                       existingTestFeedback.ok ? 'text-tf-green' : 'text-tf-red'
                     }`}
                   >
@@ -696,12 +696,12 @@ export const QuickSetupWizardModal: React.FC<QuickSetupWizardModalProps> = ({
                       setManualHost('');
                       setStep(3);
                     }}
-                    className="rounded-tf-md bg-tf-green/20 px-2.5 py-1 text-[11px] font-bold text-tf-green hover:bg-tf-green/30"
+                    className="rounded-tf-md bg-tf-green/20 px-2.5 py-1 text-xs font-bold text-tf-green hover:bg-tf-green/30"
                   >
                     {t('wizard.modal.step2_skip_direct_cta')}
                   </button>
                 </div>
-                <p className="mt-1 text-[11px] text-tf-secondary">
+                <p className="mt-1 text-xs text-tf-secondary">
                   {t('wizard.modal.step2_no_proxy_desc')}
                 </p>
               </div>
@@ -750,7 +750,7 @@ export const QuickSetupWizardModal: React.FC<QuickSetupWizardModalProps> = ({
             </div>
 
             {detectFailed && (
-              <p role="alert" className="text-[11px] font-semibold text-tf-orange">
+              <p role="alert" className="text-xs font-semibold text-tf-orange">
                 {t('wizard.modal.step2_detect_failed')}
               </p>
             )}
@@ -758,7 +758,7 @@ export const QuickSetupWizardModal: React.FC<QuickSetupWizardModalProps> = ({
             {detectedCandidates !== null && (
               <div className="tf-surface-alt space-y-2 p-3 text-xs">
                 {detectedCandidates.length === 0 ? (
-                  <p className="text-[11px] text-tf-secondary">
+                  <p className="text-xs text-tf-secondary">
                     {t('proxies.simple.detect_empty')}
                   </p>
                 ) : (
@@ -767,14 +767,14 @@ export const QuickSetupWizardModal: React.FC<QuickSetupWizardModalProps> = ({
                       key={`${cand.protocol}-${cand.host}-${cand.port}`}
                       className="flex items-center justify-between gap-2 rounded bg-tf-surface px-2.5 py-1.5"
                     >
-                      <span className="font-mono text-[11px] text-tf-cyan">
+                      <span className="font-mono text-xs text-tf-cyan">
                         {cand.name} ({cand.protocol.toUpperCase()} {cand.host}:
                         {cand.port})
                       </span>
                       <button
                         type="button"
                         onClick={() => handlePickDetectedCandidate(cand)}
-                        className="tf-btn-accent px-2.5 py-1 text-[11px]"
+                        className="tf-btn-accent px-2.5 py-1 text-xs"
                       >
                         {t('proxies.simple.detect_import')}
                       </button>
@@ -816,7 +816,7 @@ export const QuickSetupWizardModal: React.FC<QuickSetupWizardModalProps> = ({
                   <div>
                     <label
                       htmlFor={`${manualFormId}-protocol`}
-                      className="block text-[11px] text-tf-secondary"
+                      className="block text-xs text-tf-secondary"
                     >
                       {t('wizard.modal.step2_manual_protocol')}
                     </label>
@@ -838,7 +838,7 @@ export const QuickSetupWizardModal: React.FC<QuickSetupWizardModalProps> = ({
                   <div>
                     <label
                       htmlFor={`${manualFormId}-host`}
-                      className="block text-[11px] text-tf-secondary"
+                      className="block text-xs text-tf-secondary"
                     >
                       {t('wizard.modal.step2_manual_host')}
                     </label>
@@ -854,7 +854,7 @@ export const QuickSetupWizardModal: React.FC<QuickSetupWizardModalProps> = ({
                   <div>
                     <label
                       htmlFor={`${manualFormId}-port`}
-                      className="block text-[11px] text-tf-secondary"
+                      className="block text-xs text-tf-secondary"
                     >
                       {t('wizard.modal.step2_manual_port')}
                     </label>
@@ -881,7 +881,7 @@ export const QuickSetupWizardModal: React.FC<QuickSetupWizardModalProps> = ({
                   <div>
                     <label
                       htmlFor={`${manualFormId}-name`}
-                      className="block text-[11px] text-tf-secondary"
+                      className="block text-xs text-tf-secondary"
                     >
                       {t('wizard.modal.step2_manual_name')}
                     </label>
@@ -896,7 +896,7 @@ export const QuickSetupWizardModal: React.FC<QuickSetupWizardModalProps> = ({
                   <div>
                     <label
                       htmlFor={`${manualFormId}-user`}
-                      className="block text-[11px] text-tf-secondary"
+                      className="block text-xs text-tf-secondary"
                     >
                       {t('wizard.modal.step2_manual_user')}
                     </label>
@@ -911,7 +911,7 @@ export const QuickSetupWizardModal: React.FC<QuickSetupWizardModalProps> = ({
                   <div>
                     <label
                       htmlFor={`${manualFormId}-pass`}
-                      className="block text-[11px] text-tf-secondary"
+                      className="block text-xs text-tf-secondary"
                     >
                       {t('wizard.modal.step2_manual_pass')}
                     </label>
@@ -947,7 +947,7 @@ export const QuickSetupWizardModal: React.FC<QuickSetupWizardModalProps> = ({
                   </button>
                   {existingTestFeedback && (
                     <span
-                      className={`text-[11px] font-semibold ${
+                      className={`text-xs font-semibold ${
                         existingTestFeedback.ok ? 'text-tf-green' : 'text-tf-red'
                       }`}
                     >
@@ -1000,7 +1000,7 @@ export const QuickSetupWizardModal: React.FC<QuickSetupWizardModalProps> = ({
                 <div className="text-xs font-bold text-tf-primary">
                   {t('wizard.modal.step3_simple_title')}
                 </div>
-                <div className="mt-1 text-[11px] text-tf-secondary">
+                <div className="mt-1 text-xs text-tf-secondary">
                   {t('wizard.modal.step3_simple_desc')}
                 </div>
               </div>
@@ -1031,7 +1031,7 @@ export const QuickSetupWizardModal: React.FC<QuickSetupWizardModalProps> = ({
                 <div className="text-xs font-bold text-tf-primary">
                   {t('wizard.modal.step3_expert_title')}
                 </div>
-                <div className="mt-1 text-[11px] text-tf-secondary">
+                <div className="mt-1 text-xs text-tf-secondary">
                   {t('wizard.modal.step3_expert_desc')}
                 </div>
               </div>
@@ -1045,12 +1045,12 @@ export const QuickSetupWizardModal: React.FC<QuickSetupWizardModalProps> = ({
               <div className="font-bold text-tf-primary">
                 {t('wizard.modal.step3_summary_title')}
               </div>
-              <p className="mt-1 text-[11px] text-tf-secondary">
+              <p className="mt-1 text-xs text-tf-secondary">
                 {hasPlannedProxy
                   ? t('wizard.modal.step3_summary_with_proxy')
                   : t('wizard.modal.step3_summary_direct')}
               </p>
-              <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-[11px] text-tf-secondary">
+              <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-xs text-tf-secondary">
                 {summaryKeys.map((key) => (
                   <li key={key}>{t(key)}</li>
                 ))}

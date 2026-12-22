@@ -83,7 +83,7 @@ const ToastItem: React.FC<ToastItemProps> = ({ toast, onDismiss }) => {
             toast.onAction?.();
             onDismiss(toast.id);
           }}
-          className="ml-1 rounded-tf-sm bg-tf-accent/20 px-2 py-0.5 text-[11px] font-bold text-tf-primary transition hover:bg-tf-accent/30"
+          className="ml-1 rounded-tf-sm bg-tf-accent/20 px-2 py-0.5 text-xs font-bold text-tf-primary transition hover:bg-tf-accent/30"
         >
           {toast.actionLabel}
         </button>

@@ -96,7 +96,7 @@ export const RuleSimulatorForm: React.FC<RuleSimulatorFormProps> = ({
             : ''}
         </span>
         {simResult.resolvedFromFakeIp && simResult.effectiveDomain && (
-          <span className="rounded bg-tf-cyan/20 px-2 py-0.5 font-mono text-[11px] text-tf-cyan">
+          <span className="rounded bg-tf-cyan/20 px-2 py-0.5 font-mono text-xs text-tf-cyan">
             {t('rules.simulator.fake_ip_resolved')}:{' '}
             {simResult.effectiveDomain}
           </span>

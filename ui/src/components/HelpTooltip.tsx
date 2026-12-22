@@ -73,7 +73,7 @@ export const HelpTooltip: React.FC<HelpTooltipProps> = ({ text }) => {
         <span
           id={tooltipId}
           role="tooltip"
-          className="absolute bottom-full left-1/2 z-50 mb-2 w-64 -translate-x-1/2 rounded-tf-md border border-tf-accent/50 bg-tf-surface p-2.5 text-[11px] font-normal leading-relaxed text-tf-primary shadow-xl"
+          className="absolute bottom-full left-1/2 z-50 mb-2 w-64 -translate-x-1/2 rounded-tf-md border border-tf-accent/50 bg-tf-surface p-2.5 text-xs font-normal leading-relaxed text-tf-primary shadow-xl"
         >
           {text}
         </span>

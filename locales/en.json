@@ -38,7 +38,7 @@
     },
     "help": {
       "wizard_button": "Setup assistant",
-      "glossary_button": "Glossary & Help"
+      "glossary_button": "Glossary and help"
     },
     "daemon_banner": {
       "disconnected_title": "RouteWard background service is not running",
@@ -96,7 +96,7 @@
         "tab": "Home"
       },
       "apps": {
-        "tab": "My Apps & Sites"
+        "tab": "My apps and sites"
       },
       "proxy": {
         "tab": "My proxy"
@@ -268,25 +268,24 @@
   "dashboard": {
     "health_banner": {
       "quick_wizard_cta": "Open the setup assistant",
-      "choose_apps_cta": "Choose my apps",
-      "switch_expert_cta": "Show expert tools"
+      "choose_apps_cta": "Choose my apps"
     },
     "simple": {
-      "metric_protected_apps": "Protected App Rules",
-      "metric_leaks_blocked": "Leaks & Blocks Stopped",
-      "metric_protected_traffic": "Total Traffic Handled",
-      "proxy_summary_label": "Active Proxy Server",
+      "metric_protected_apps": "Protected app rules",
+      "metric_leaks_blocked": "Blocked connections",
+      "metric_protected_traffic": "Total traffic handled",
+      "proxy_summary_label": "Active proxy server",
       "direct_filter_mode_title": "No proxy (direct connection)",
       "direct_filter_mode_desc": "No proxy is set up. Add one if you want websites to see its address instead of yours.",
-      "configure_proxy_cta": "Set up a Proxy",
+      "configure_proxy_cta": "Set up a proxy",
       "add_optional_proxy_cta": "Add a proxy (optional)",
-      "test_proxy_cta": "Check Connection",
+      "test_proxy_cta": "Check connection",
       "testing_proxy": "Checking...",
       "proxy_status_ok": "Working",
       "proxy_status_failed": "Unreachable",
       "proxy_status_untested": "Not checked",
       "use_case_applied_badge": "Applied",
-      "checklist_title": "3 Steps to Get Ready",
+      "checklist_title": "3 steps to get ready",
       "checklist_step_service": "Service running",
       "checklist_step_protection": "Protection active",
       "checklist_step_rules": "Apps or proxy configured",
@@ -294,32 +293,32 @@
       "pause_60m": "Pause 1h",
       "auto_resume_in": "Auto-resume in {{remaining}}",
       "troubleshoot_cta": "App not working?",
-      "verify_protection_cta": "Verify My Protection",
-      "verify_panel_title": "Your Protection Check",
+      "verify_protection_cta": "Verify my protection",
+      "verify_panel_title": "Your protection check",
       "verify_checking": "Checking...",
       "verify_paused_notice": "Protection is currently paused. Enable it to protect your applications.",
       "verify_close": "Close protection check",
-      "verify_ip_label": "IP Address",
+      "verify_ip_label": "IP address",
       "verify_ip_masked": "Hidden via proxy",
       "verify_ip_direct": "Direct connection (no proxy)",
       "verify_ip_unreachable": "Proxy unreachable",
       "verify_before_after": "Before (Direct): {{directIp}} -> After (Proxy): {{exitIp}}",
       "verify_ip_same_warning": "Warning: proxy IP matches your direct IP ({{exitIp}})",
-      "paste_clipboard_cta": "Paste from Clipboard",
-      "verify_dns_label": "DNS Protection",
+      "paste_clipboard_cta": "Paste from clipboard",
+      "verify_dns_label": "DNS protection",
       "verify_killswitch_label": "Anti-leak cutoff",
       "verify_status_ok": "Active",
       "verify_status_off": "Off",
-      "verify_fix_all": "Enable All",
+      "verify_fix_all": "Enable all",
       "use_cases_title": "What do you want to do today?",
       "use_cases_subtitle": "Pick a ready-made scenario to configure your apps and leak protection in one click.",
-      "uc_privacy_title": "Private Browsing",
+      "uc_privacy_title": "Private browsing",
       "uc_privacy_desc": "Hide your IP in web browsers and block background OS telemetry.",
-      "uc_work_title": "Remote Work & Dev Tools",
+      "uc_work_title": "Remote work and dev tools",
       "uc_work_desc": "Protect browsers and work tools while keeping your local network direct.",
-      "uc_gaming_title": "Gaming & Video Calls",
+      "uc_gaming_title": "Gaming and video calls",
       "uc_gaming_desc": "Keep games direct for minimal lag while protecting your web browsers.",
-      "uc_strict_title": "Maximum Anti-Leak Lock",
+      "uc_strict_title": "Maximum anti-leak lock",
       "uc_strict_desc": "Turns on every anti-leak protection (safety cutoff, protected DNS and leak blocking).",
       "resume_now": "Resume now",
       "verify_ip_paused": "Not hidden (protection is paused)",
@@ -503,10 +502,10 @@
   },
   "connections": {
     "simple": {
-      "title": "App Network Activity",
+      "title": "App network activity",
       "subtitle": "See how each application connects and change its routing in one click.",
       "search_placeholder": "Search by app name or website...",
-      "filter_all": "All Apps",
+      "filter_all": "All apps",
       "filter_proxied": "Protected",
       "filter_blocked": "Blocked",
       "route_proxy": "Use proxy",
@@ -517,7 +516,9 @@
       "no_apps": "No application activity matches your filter yet.",
       "empty_paused_cta": "Enable protection to see activity",
       "empty_refresh_cta": "Refresh active apps",
-      "switch_expert_cta": "Show expert tools"
+      "outcome_blocked": "Blocked",
+      "outcome_partly_blocked": "Partly blocked",
+      "outcome_direct": "Direct connection"
     },
     "toolbar": {
       "search": {
@@ -756,11 +757,10 @@
       "hours_minutes": "{{hours}} h {{minutes}} min"
     },
     "simple": {
-      "title": "My Apps & Websites",
+      "title": "My apps and websites",
       "subtitle": "Pick which apps or websites go through your proxy, connect directly, or stay blocked.",
-      "add_button": "Add an App or Site",
-      "custom_rules_title": "Custom App & Site Rules",
-      "custom_rules_empty": "No custom rule yet. Use the cards above or add an app/site.",
+      "add_button": "Add an app or site",
+      "custom_rules_title": "My rules",
       "type_app": "Application",
       "type_site": "Website",
       "target_app_label": "Application name (e.g. firefox.exe or spotify)",
@@ -781,22 +781,22 @@
       "action_badge_chain": "Use proxy (backup)",
       "show_advanced_options": "Show more options (priority, addresses, ports)",
       "hide_advanced_options": "Back to simple form",
-      "detected_apps_title": "Apps on This Computer",
+      "detected_apps_title": "Apps on this computer",
       "detected_apps_subtitle": "Pick any running or installed app without typing executable names.",
-      "detected_apps_load": "Scan My Apps",
+      "detected_apps_load": "Scan my apps",
       "detected_apps_search": "Search an app...",
-      "packs_title": "1-Click Protection & Compatibility Packs",
+      "packs_title": "Protection and compatibility packs",
       "packs_subtitle": "Works even without a proxy: turn these protections on or off in one click.",
-      "pack_lan_title": "Router & Printers (Local Network)",
+      "pack_lan_title": "Router and printers (local network)",
       "pack_lan_desc": "Always keeps direct access to your router, Wi-Fi printer, and local home devices.",
-      "pack_ads_title": "Ads & Trackers",
+      "pack_ads_title": "Ads and trackers",
       "pack_ads_desc": "Blocks common ad networks and tracking domains.",
-      "pack_telemetry_title": "OS & App Telemetry",
+      "pack_telemetry_title": "System and app telemetry",
       "pack_telemetry_desc": "Blocks diagnostic telemetry and background crash reporters.",
-      "pack_social_title": "Focus Mode (Social Media)",
+      "pack_social_title": "Focus mode (social media)",
       "pack_social_desc": "Temporarily blocks TikTok, Instagram, X, Facebook, and Reddit.",
       "shadowed_warning": "Overridden by \"{{blocker}}\"",
-      "promote_first": "Move First",
+      "promote_first": "Move first",
       "tester_title": "Where does a website go?",
       "tester_placeholder": "Paste a website (e.g. https://www.example.com)",
       "tester_button": "Check",
@@ -808,10 +808,12 @@
       "app_not_running_warning": "No running app matches \"{{app}}\" right now. The rule will apply as soon as this app starts.",
       "targets_addresses_one": "{{count}} address range",
       "targets_addresses_other": "{{count}} address ranges",
-      "targets_more": "+{{count}} more",
       "protocol_any": "All",
       "addresses_label": "Addresses or networks (comma-separated, e.g. 192.168.1.10)",
-      "tester_hosts_hint": "Both the bare address and its \"www.\" version are checked."
+      "tester_hosts_hint": "Both the bare address and its \"www.\" version are checked.",
+      "pack_supplied": "Already active, supplied by RouteWard",
+      "targets_more_one": "+{{count}} more",
+      "targets_more_other": "+{{count}} more"
     },
     "header": {
       "title": "Process & Destination Routing Rules",
@@ -843,34 +845,33 @@
       }
     },
     "visual_apps": {
-      "section_title": "My Applications - 1-Click Visual Routing",
-      "section_subtitle": "Choose how each category of application connects to the Internet without typing .exe names or port numbers.",
-      "status_default": "Default: Normal connection",
+      "section_title": "My applications",
+      "section_subtitle": "Choose how each type of application connects.",
       "action_proxy": "Use proxy",
       "action_direct": "Normal connection",
       "action_block": "Block",
       "browsers": {
-        "name": "Web Browsers",
+        "name": "Web browsers",
         "desc": "Firefox, Chrome, Brave, Edge, Opera, Vivaldi"
       },
       "messaging": {
-        "name": "Messaging & Voice",
+        "name": "Messaging and voice",
         "desc": "Discord, Telegram, Signal, Slack"
       },
       "gaming": {
-        "name": "Games & Launchers",
+        "name": "Games and launchers",
         "desc": "Steam, Epic Games, Battle.net, Minecraft"
       },
       "dev": {
-        "name": "Developer & CLI Tools",
+        "name": "Developer and command line tools",
         "desc": "VS Code, Git, Cargo, Node.js, Python, Docker"
       },
       "media": {
-        "name": "Music, Video & Streaming",
+        "name": "Music, video and streaming",
         "desc": "Spotify, VLC, OBS Studio"
       },
       "telemetry": {
-        "name": "OS Telemetry & Trackers",
+        "name": "System telemetry and trackers",
         "desc": "Windows diagnostic runners and background crash reporters"
       }
     },
@@ -965,6 +966,24 @@
       "policy_fragmented_udp": "Protection against split UDP packets",
       "policy_local_name": "Protection for local network names",
       "policy_fake_ip": "Protection against outdated DNS addresses"
+    },
+    "builtin": {
+      "title": "Rules supplied by RouteWard ({{count}})",
+      "label": "supplied",
+      "local": {
+        "name": "Local network and this computer",
+        "desc": "Your router, printer and home devices are always reached directly."
+      },
+      "telemetry": {
+        "name": "Usage reporting blocked",
+        "desc": "Addresses used to send usage statistics are blocked."
+      },
+      "off": "Off: this rule is not applied."
+    },
+    "route_choice": {
+      "group_label": "How {{app}} connects",
+      "by_default": "by default",
+      "mixed": "mixed"
     }
   },
   "dns": {
@@ -1520,8 +1539,12 @@
       "see_logs": "See logs"
     },
     "counters": {
-      "line": "Also stopped without knowing which app sent it: {{syn}} connection attempts and {{udp}} UDP packets.",
-      "limit": "Limit: some traffic is stopped by the system or the Linux firewall before RouteWard can tell which app sent it. That traffic is only counted here, never listed."
+      "line": "Also stopped without knowing which app sent it: {{attempts}} and {{udp}}.",
+      "limit": "Limit: some traffic is stopped by the system or the Linux firewall before RouteWard can tell which app sent it. That traffic is only counted here, never listed.",
+      "attempts_one": "{{count}} connection attempt",
+      "attempts_other": "{{count}} connection attempts",
+      "udp_packets_one": "{{count}} UDP packet",
+      "udp_packets_other": "{{count}} UDP packets"
     },
     "home": {
       "text_one": "{{count}} connection was blocked.",
@@ -1864,6 +1887,11 @@
       "toast_rule_saved": "Rule saved",
       "confirm_title": "Allow this address for every program?",
       "confirm_intro": "{{name}} will see your real IP address, whichever program connects to it."
+    },
+    "known": {
+      "windows_system": "Windows System",
+      "windows_telemetry": "Windows Telemetry",
+      "windows_diagnostics": "Windows Diagnostics"
     }
   }
 }

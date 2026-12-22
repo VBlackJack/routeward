@@ -98,7 +98,7 @@ export const ProcessLauncherModal: React.FC<ProcessLauncherModalProps> = ({
                   setExecutable(preset.exe);
                   setRawArgs(formatLauncherArgs(preset.args));
                 }}
-                className="tf-surface-alt px-2.5 py-1 font-mono text-[11px] text-tf-cyan hover:border-tf-accent"
+                className="tf-surface-alt px-2.5 py-1 font-mono text-xs text-tf-cyan hover:border-tf-accent"
               >
                 {preset.exe}
               </button>
@@ -142,12 +142,12 @@ export const ProcessLauncherModal: React.FC<ProcessLauncherModalProps> = ({
               aria-describedby={argsHelpId}
               className="tf-input w-full px-3 py-2 font-mono text-xs"
             />
-            <p id={argsHelpId} className="mt-1 text-[11px] text-tf-secondary">
+            <p id={argsHelpId} className="mt-1 text-xs text-tf-secondary">
               {t('app.launcher.modal.args_help')}
             </p>
           </div>
 
-          <div className="tf-surface-alt p-3 font-mono text-[11px] text-tf-secondary">
+          <div className="tf-surface-alt p-3 font-mono text-xs text-tf-secondary">
             <div>
               ALL_PROXY ={' '}
               <span className="text-tf-green">socks5h://{relayEndpoint}</span>

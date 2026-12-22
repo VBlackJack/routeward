@@ -278,7 +278,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             aria-label={t('command_palette.modal.search_placeholder')}
             className="w-full bg-transparent text-sm text-tf-primary focus:outline-none"
           />
-          <span className="rounded bg-tf-surface-alt px-2 py-0.5 font-mono text-[10px] text-tf-secondary">
+          <span className="rounded bg-tf-surface-alt px-2 py-0.5 font-mono text-xs text-tf-secondary">
             ESC
           </span>
         </div>
@@ -335,13 +335,13 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                       <div className="font-semibold text-tf-primary">
                         {item.label}
                       </div>
-                      <div className="text-[10px] text-tf-secondary">
+                      <div className="text-xs text-tf-secondary">
                         {item.group}
                       </div>
                     </div>
                   </div>
                   {item.badge && (
-                    <span className="rounded bg-tf-bg px-2 py-0.5 font-mono text-[10px] text-tf-secondary">
+                    <span className="rounded bg-tf-bg px-2 py-0.5 font-mono text-xs text-tf-secondary">
                       {item.badge}
                     </span>
                   )}

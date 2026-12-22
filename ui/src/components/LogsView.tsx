@@ -208,7 +208,7 @@ export const LogsView: React.FC<LogsViewProps> = ({
           updateFilter({ text: textInput });
         }}
       >
-        <label className="relative min-w-[220px] flex-1 text-[11px] text-tf-secondary">
+        <label className="relative min-w-[220px] flex-1 text-xs text-tf-secondary">
           <span className="mb-1 block">{t('logs.query.search_label')}</span>
           <Search className="absolute left-3 top-[30px] h-4 w-4 text-tf-secondary" />
           <input
@@ -220,7 +220,7 @@ export const LogsView: React.FC<LogsViewProps> = ({
             className="tf-input w-full py-2 pl-9 pr-4 text-sm"
           />
         </label>
-        <label className="text-[11px] text-tf-secondary">
+        <label className="text-xs text-tf-secondary">
           <span className="mb-1 block">{t('logs.query.component_label')}</span>
           <select
             name="logs-component"
@@ -236,7 +236,7 @@ export const LogsView: React.FC<LogsViewProps> = ({
             ))}
           </select>
         </label>
-        <label className="text-[11px] text-tf-secondary">
+        <label className="text-xs text-tf-secondary">
           <span className="mb-1 block">{t('logs.query.range_label')}</span>
           <select
             name="logs-range"
@@ -253,7 +253,7 @@ export const LogsView: React.FC<LogsViewProps> = ({
           </select>
         </label>
         {onQuery && (
-          <label className="text-[11px] text-tf-secondary">
+          <label className="text-xs text-tf-secondary">
             <span className="mb-1 block">{t('logs.query.source_label')}</span>
             <select
               name="logs-source"
@@ -299,12 +299,12 @@ export const LogsView: React.FC<LogsViewProps> = ({
         </p>
       )}
       {source !== SOURCE_MEMORY && truncated && (
-        <p className="text-[11px] text-tf-secondary">{t('logs.query.truncated')}</p>
+        <p className="text-xs text-tf-secondary">{t('logs.query.truncated')}</p>
       )}
 
       <div className="tf-card overflow-hidden">
         <table className="w-full text-left text-xs">
-          <thead className="border-b border-tf-border bg-tf-surface-alt text-[11px] uppercase tracking-wider text-tf-secondary">
+          <thead className="border-b border-tf-border bg-tf-surface-alt text-xs uppercase tracking-wider text-tf-secondary">
             <tr>
               <th className="px-4 py-3">{t('logs.table.timestamp')}</th>
               <th className="px-4 py-3">{t('logs.table.level')}</th>
@@ -331,12 +331,12 @@ export const LogsView: React.FC<LogsViewProps> = ({
                   key={`${entry.id}-${index}`}
                   className="transition hover:bg-tf-surface-alt/40"
                 >
-                  <td className="whitespace-nowrap px-4 py-2.5 text-[11px] text-tf-secondary">
+                  <td className="whitespace-nowrap px-4 py-2.5 text-xs text-tf-secondary">
                     {formatLogTime(entry.timestamp)}
                   </td>
                   <td className="px-4 py-2.5">
                     <span
-                      className={`rounded px-2 py-0.5 text-[10px] font-bold ${
+                      className={`rounded px-2 py-0.5 text-xs font-bold ${
                         entry.level === 'ERROR'
                           ? 'bg-tf-red/20 text-tf-primary'
                           : entry.level === 'WARN'
@@ -353,7 +353,7 @@ export const LogsView: React.FC<LogsViewProps> = ({
                   <td className="px-4 py-2.5 text-tf-primary">
                     {entry.message}
                     {entry.context?.pid !== undefined && (
-                      <span className="ml-2 text-[10px] text-tf-secondary">
+                      <span className="ml-2 text-xs text-tf-secondary">
                         {t('logs.query.context_pid', { pid: entry.context.pid })}
                       </span>
                     )}

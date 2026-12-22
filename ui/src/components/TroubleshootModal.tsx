@@ -148,7 +148,7 @@ export const TroubleshootModal: React.FC<TroubleshootModalProps> = ({
               <div className="text-xs font-bold text-tf-orange">
                 {t('troubleshoot.proxy_down.title')}
               </div>
-              <p className="text-[11px] text-tf-primary">
+              <p className="text-xs text-tf-primary">
                 {t('troubleshoot.proxy_down.desc')}
               </p>
               <div className="flex flex-wrap items-center gap-2">
@@ -156,7 +156,7 @@ export const TroubleshootModal: React.FC<TroubleshootModalProps> = ({
                   <button
                     type="button"
                     onClick={onTestProxy}
-                    className="tf-btn-accent px-3 py-1.5 text-[11px] font-bold"
+                    className="tf-btn-accent px-3 py-1.5 text-xs font-bold"
                   >
                     {t('troubleshoot.proxy_down.test')}
                   </button>
@@ -167,7 +167,7 @@ export const TroubleshootModal: React.FC<TroubleshootModalProps> = ({
                     onClick={() =>
                       onPauseProtection(UI_CONFIG.OUTAGE_PAUSE_MINUTES)
                     }
-                    className="tf-surface px-3 py-1.5 text-[11px] font-semibold text-tf-primary hover:border-tf-orange"
+                    className="tf-surface px-3 py-1.5 text-xs font-semibold text-tf-primary hover:border-tf-orange"
                   >
                     {t('troubleshoot.proxy_down.pause', {
                       minutes: UI_CONFIG.OUTAGE_PAUSE_MINUTES
@@ -178,7 +178,7 @@ export const TroubleshootModal: React.FC<TroubleshootModalProps> = ({
                   <button
                     type="button"
                     onClick={onChangeProxy}
-                    className="tf-surface px-3 py-1.5 text-[11px] font-semibold text-tf-primary hover:border-tf-accent"
+                    className="tf-surface px-3 py-1.5 text-xs font-semibold text-tf-primary hover:border-tf-accent"
                   >
                     {t('troubleshoot.proxy_down.change')}
                   </button>
@@ -187,7 +187,7 @@ export const TroubleshootModal: React.FC<TroubleshootModalProps> = ({
             </div>
           )}
           {recentIssues.length > 0 && (
-            <p className="text-[11px] text-tf-secondary">
+            <p className="text-xs text-tf-secondary">
               {t('troubleshoot.modal.allow_warning')}
             </p>
           )}
@@ -220,19 +220,19 @@ export const TroubleshootModal: React.FC<TroubleshootModalProps> = ({
                         {friendly.displayName}
                       </span>
                       {friendly.technicalName && (
-                        <span className="rounded bg-tf-surface px-1.5 py-0.5 font-mono text-[10px] text-tf-secondary">
+                        <span className="rounded bg-tf-surface px-1.5 py-0.5 font-mono text-xs text-tf-secondary">
                           {friendly.technicalName}
                         </span>
                       )}
-                      <span className="truncate font-mono text-[11px] text-tf-cyan">
+                      <span className="truncate font-mono text-xs text-tf-cyan">
                         {target}
                       </span>
                     </div>
-                    <p className="text-[11px] text-tf-orange">
+                    <p className="text-xs text-tf-orange">
                       {t(reasonKey)}
                     </p>
                     {unidentified && (
-                      <p className="text-[11px] text-tf-secondary">
+                      <p className="text-xs text-tf-secondary">
                         {t('programs.unidentified.explain')}{' '}
                         {!isLocalDestination(target) &&
                           t('programs.unidentified.public_warning')}
@@ -244,7 +244,7 @@ export const TroubleshootModal: React.FC<TroubleshootModalProps> = ({
                       <button
                         type="button"
                         onClick={() => onAllowAppDirect(conn)}
-                        className="rounded-tf-md bg-tf-green/20 px-2.5 py-1.5 text-[11px] font-bold text-tf-green transition hover:bg-tf-green/30"
+                        className="rounded-tf-md bg-tf-green/20 px-2.5 py-1.5 text-xs font-bold text-tf-green transition hover:bg-tf-green/30"
                       >
                         {t('troubleshoot.modal.allow_app_direct')}
                       </button>
@@ -256,7 +256,7 @@ export const TroubleshootModal: React.FC<TroubleshootModalProps> = ({
                         title={
                           unidentified ? t('programs.unidentified.explain') : undefined
                         }
-                        className="tf-surface flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-tf-primary hover:border-tf-green hover:text-tf-green"
+                        className="tf-surface flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-tf-primary hover:border-tf-green hover:text-tf-green"
                       >
                         <Globe className="h-3 w-3" />
                         {unidentified

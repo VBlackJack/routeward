@@ -210,7 +210,12 @@ describe('BlockedView', () => {
       />
     );
     expect(
-      screen.getByText(i18n.t('blocked.counters.line', { syn: 4, udp: 9 }))
+      screen.getByText(
+        i18n.t('blocked.counters.line', {
+          attempts: i18n.t('blocked.counters.attempts', { count: 4 }),
+          udp: i18n.t('blocked.counters.udp_packets', { count: 9 })
+        })
+      )
     ).toBeInTheDocument();
   });
 

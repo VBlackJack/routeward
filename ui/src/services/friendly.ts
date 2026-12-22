@@ -35,6 +35,7 @@ const SCHEMELESS_PROXY_LINK_PATTERN =
 const HOST_AND_PORT_PATTERN = /^([^\s:/@[\]]+):(\d{1,5})$/;
 const RULE_SLUG_PATTERN = /[^a-z0-9]+/g;
 const REGEX_SPECIAL_CHARS_PATTERN = /[.+?^${}()|[\]\\]/g;
+const PATH_SEPARATOR_PATTERN = /[\\/]/;
 
 const FRIENDLY_APP_MAP: Record<string, string> = {
   'msedge.exe': 'Microsoft Edge',
@@ -227,20 +228,74 @@ export function buildSimpleAppRule(params: {
   };
 }
 
-function matchesProcessPattern(pattern: string, processName: string): boolean {
-  const p = pattern.trim().toLowerCase();
-  const name = processName.trim().toLowerCase();
-  if (!p || p.startsWith('!') || p.startsWith('regex:')) {
-    return false;
+function wildcardMatches(pattern: string, candidate: string): boolean {
+  const source = Array.from(pattern, (char) =>
+    char === '*'
+      ? '.*'
+      : char === '?'
+        ? '.'
+        : char.replace(REGEX_SPECIAL_CHARS_PATTERN, '\\$&')
+  ).join('');
+  return new RegExp(`^${source}$`).test(candidate);
+}
+
+/**
+ * Process patterns of a rule, read as the daemon reads them: case is ignored, a pattern is tried
+ * on the executable name and on the full path, and any matching `!` exclusion vetoes the rule.
+ * A list holding only exclusions accepts everything else; a list with nothing usable accepts all.
+ */
+export function matchesProcessPatterns(
+  patterns: readonly string[],
+  processName: string,
+  processPath?: string
+): boolean {
+  const basename = processName.split(PATH_SEPARATOR_PATTERN).filter(Boolean).pop() ?? '';
+  const name = basename.trim().toLowerCase();
+  const path = (processPath || processName).toLowerCase();
+  let hasPositive = false;
+  let matchedPositive = false;
+  for (const raw of patterns) {
+    const trimmed = raw.trim();
+    const negated = trimmed.startsWith('!');
+    const pattern = (negated ? trimmed.slice(1) : trimmed).trim().toLowerCase();
+    if (!pattern) {
+      continue;
+    }
+    const matched = wildcardMatches(pattern, name) || wildcardMatches(pattern, path);
+    if (negated) {
+      if (matched) {
+        return false;
+      }
+    } else {
+      hasPositive = true;
+      matchedPositive = matchedPositive || matched;
+    }
   }
-  if (!p.includes('*')) {
-    return p === name;
-  }
-  const escaped = p
-    .split('*')
-    .map((chunk) => chunk.replace(REGEX_SPECIAL_CHARS_PATTERN, '\\$&'))
-    .join('.*');
-  return new RegExp(`^${escaped}$`).test(name);
+  return !hasPositive || matchedPositive;
+}
+
+/** Enabled, unexpired rules covering a program whatever it connects to, in evaluation order. */
+export function findAppRules(
+  processName: string,
+  rules: RoutingRule[],
+  processPath?: string
+): RoutingRule[] {
+  const now = Date.now();
+  return rules
+    .filter(
+      (rule) =>
+        rule.enabled &&
+        !(rule.expiresAt && Date.parse(rule.expiresAt) <= now) &&
+        rule.domainPatterns.length === 0 &&
+        rule.ipCidrs.length === 0 &&
+        matchesProcessPatterns(rule.processPatterns, processName, processPath)
+    )
+    .sort((a, b) => a.priority - b.priority);
+}
+
+/** True when a rule applies to some ports or one protocol only. */
+export function isPartialRule(rule: RoutingRule): boolean {
+  return rule.portRanges.length > 0 || rule.protocol !== 'any';
 }
 
 /**
@@ -249,22 +304,13 @@ function matchesProcessPattern(pattern: string, processName: string): boolean {
  */
 export function resolveEffectiveAppRule(
   processName: string,
-  rules: RoutingRule[]
+  rules: RoutingRule[],
+  processPath?: string
 ): RoutingRule | null {
-  const candidates = rules
-    .map((rule, index) => ({ rule, index }))
-    .filter(
-      ({ rule }) =>
-        rule.enabled &&
-        rule.domainPatterns.length === 0 &&
-        rule.ipCidrs.length === 0 &&
-        rule.portRanges.length === 0 &&
-        rule.protocol === 'any' &&
-        (rule.processPatterns.length === 0 ||
-          rule.processPatterns.some((p) => matchesProcessPattern(p, processName)))
-    )
-    .sort((a, b) => a.rule.priority - b.rule.priority || a.index - b.index);
-  return candidates[0]?.rule ?? null;
+  return (
+    findAppRules(processName, rules, processPath).find((rule) => !isPartialRule(rule)) ??
+    null
+  );
 }
 
 /** Maps a rule action to the three choices offered to beginners (a backup chain counts as proxy). */
@@ -341,8 +387,9 @@ export function findShadowingRule(
     // An application rule hidden behind a category rule that lists the same application.
     if (
       rule.domainPatterns.length === 0 &&
+      candidate.processPatterns.length > 0 &&
       rule.processPatterns.some((proc) =>
-        candidate.processPatterns.some((p) => matchesProcessPattern(p, proc))
+        matchesProcessPatterns(candidate.processPatterns, proc)
       )
     ) {
       return candidate;

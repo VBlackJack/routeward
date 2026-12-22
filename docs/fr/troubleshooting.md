@@ -266,8 +266,8 @@ Redémarrer les applications listées (ou recharger la page, ou rouvrir la sessi
 
 - **Internet se coupe quand RouteWard est réduit dans la barre système** : RouteWard affiche une notification Windows native lorsque le proxy ne répond plus et que le coupe-circuit protège votre vraie IP. Faites un clic droit sur l'icône colorée dans la barre système et choisissez **Pause 15 minutes** (ou ouvrez RouteWard et cliquez sur **Passer en principal** sur un autre proxy).
 - **Une application ou un site précis ne fonctionne plus** : cliquez sur **Une app ne marche plus ?** sur l'Accueil en Mode Simple pour l'autoriser en Direct en 1 clic.
-- **Une règle d'exclusion de site semble ignorée** : utilisez le champ **Par où passe un site ?** dans **Mes Apps & Sites**. Si une règle plus large passe devant, RouteWard affiche un avertissement avec un bouton **Faire passer en premier** en 1 clic.
-- **Box Internet (`192.168.x.x`), partage de fichiers ou imprimante Wi-Fi inaccessible** : activez le pack en 1 clic **Box & Imprimantes (Réseau local)** dans **Mes Apps & Sites**. Il couvre aussi le partage de fichiers Windows, dont le trafic vient du système et non d'un programme identifiable. Pour un seul appareil, utilisez **Autoriser cette adresse** dans **Activité > Bloqué**.
+- **Une règle d'exclusion de site semble ignorée** : utilisez le champ **Par où passe un site ?** dans **Mes apps et sites**. Si une règle plus large passe devant, RouteWard affiche un avertissement avec un bouton **Faire passer en premier** en 1 clic.
+- **Box Internet (`192.168.x.x`), partage de fichiers ou imprimante Wi-Fi inaccessible** : regardez le pack **Box et imprimantes (réseau local)** dans **Mes apps et sites** : il indique **Déjà actif** quand la règle de réseau local fournie par RouteWard est en place, sinon cochez-le. Il couvre aussi le partage de fichiers Windows, dont le trafic vient du système et non d'un programme identifiable. Pour un seul appareil, utilisez **Autoriser cette adresse** dans **Activité > Bloqué**.
 
 ## 15. "Quitter" Garde la Protection Active en Arrière-Plan
 
@@ -287,7 +287,7 @@ Une mise à jour garde la protection active si elle l'était avant : après l'in
 
 ## 16. Ce qui est bloqué, pourquoi, et comment le débloquer
 
-Ouvrez **Activité**, puis l'onglet **Bloqué**. Chaque connexion arrêtée par RouteWard y est listée, regroupée par application puis par site, avec la raison en mots simples, la règle appliquée, la dernière fois et le nombre de fois. La page **Accueil** affiche aussi un raccourci vers cet onglet dès que quelque chose a été bloqué.
+Ouvrez **Activité**, puis l'onglet **Bloqué**. Chaque connexion arrêtée par RouteWard y est listée, regroupée par application puis par site, avec la raison en mots simples, la règle appliquée, la dernière fois et le nombre de fois. Sur l'**Accueil**, **Voir ce qui a été bloqué**, à côté du nombre de connexions bloquées, ouvre cet onglet. Dans **Connexions**, un badge à côté du nom de l'application dit quand ses dernières connexions ont été bloquées, bloquées en partie, ou envoyées en direct alors que l'application est réglée sur le proxy : le choix affiché à droite est le réglage de l'application, pas ce qui s'est passé.
 
 **Débloquer quelque chose**
 

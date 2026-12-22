@@ -39,7 +39,7 @@ export const AppStatusBar: React.FC<AppStatusBarProps> = ({
   const { t } = useTranslation();
 
   return (
-    <footer className="border-t border-tf-border bg-tf-surface px-6 py-2 text-[11px] text-tf-secondary">
+    <footer className="border-t border-tf-border bg-tf-surface px-6 py-2 text-xs text-tf-secondary">
       <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-4">
           <span className="flex items-center gap-1.5 font-mono">
