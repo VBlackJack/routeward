@@ -89,7 +89,6 @@ export interface DashboardViewProps {
   /** Opens the Blocked tab of Activity; the shortcut shows only when something was blocked. */
   onOpenBlocked?: () => void;
   onNavigateRules: () => void;
-  onSwitchToExpert: () => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -117,8 +116,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onOpenWizard,
   onOpenTroubleshoot,
   onOpenBlocked,
-  onNavigateRules,
-  onSwitchToExpert
+  onNavigateRules
 }) => {
   const { t, i18n } = useTranslation();
   const health =
@@ -152,11 +150,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         onPasteFromClipboard={onPasteFromClipboard}
         onNavigateProxy={onNavigateProxy}
         onUpdateSecurityPolicy={onUpdateSecurityPolicy}
-        onOpenWizard={onOpenWizard}
         onOpenTroubleshoot={onOpenTroubleshoot}
         onOpenBlocked={onOpenBlocked}
         onNavigateRules={onNavigateRules}
-        onSwitchToExpert={onSwitchToExpert}
       />
     );
   }
@@ -229,7 +225,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <span role="status">{t(healthTexts.title, healthParams)}</span>
               </h2>
               <span
-                className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${toneIconBox}`}
+                className={`rounded-full px-2 py-0.5 text-xs font-bold uppercase ${toneIconBox}`}
               >
                 {t(healthTexts.badge)}
               </span>
@@ -528,12 +524,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         <span>
                           {getExecutableLabel(talker.processName, undefined, t)}
                         </span>
-                        <span className="rounded bg-tf-bg px-1.5 py-0.5 font-mono text-[10px] text-tf-secondary">
+                        <span className="rounded bg-tf-bg px-1.5 py-0.5 font-mono text-xs text-tf-secondary">
                           {talker.activeSockets}{' '}
                           {t('dashboard.top_talkers.panel.sockets')}
                         </span>
                       </div>
-                      <div className="font-mono text-[11px]">
+                      <div className="font-mono text-xs">
                         <span className="text-tf-cyan">
                           ↓ {formatBytes(talker.rxBytes)}
                         </span>{' '}
@@ -576,7 +572,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     {t('dashboard.security_shield.panel.killswitch_title')}
                     <HelpTooltip text={t('dashboard.tooltips.killswitch')} />
                   </div>
-                  <div className="text-[11px] text-tf-secondary">
+                  <div className="text-xs text-tf-secondary">
                     {t('dashboard.security_shield.panel.killswitch_desc')}
                   </div>
                 </div>
@@ -602,7 +598,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     {t('dashboard.security_shield.panel.udp_guard_title')}
                     <HelpTooltip text={t('dashboard.tooltips.udp_guard')} />
                   </div>
-                  <div className="text-[11px] text-tf-secondary">
+                  <div className="text-xs text-tf-secondary">
                     {t('dashboard.security_shield.panel.udp_guard_desc')}
                   </div>
                 </div>
@@ -628,7 +624,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     {t('dashboard.security_shield.panel.dns_guard_title')}
                     <HelpTooltip text={t('dashboard.tooltips.dns_guard')} />
                   </div>
-                  <div className="text-[11px] text-tf-secondary">
+                  <div className="text-xs text-tf-secondary">
                     {t('dashboard.security_shield.panel.dns_guard_desc')}
                   </div>
                 </div>
@@ -659,7 +655,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <div className="tf-surface-alt p-3">
-            <div className="text-[11px] uppercase text-tf-secondary">
+            <div className="text-xs uppercase text-tf-secondary">
               {t('dashboard.system.status.os_label')}
             </div>
             <div className="mt-1 font-mono text-sm font-bold text-tf-primary">
@@ -667,7 +663,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           </div>
           <div className="tf-surface-alt p-3">
-            <div className="text-[11px] uppercase text-tf-secondary">
+            <div className="text-xs uppercase text-tf-secondary">
               {t('dashboard.system.status.relay_tcp_label')}
             </div>
             <div className="mt-1 flex items-center gap-1.5 font-mono text-sm font-bold text-tf-cyan">
@@ -676,7 +672,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           </div>
           <div className="tf-surface-alt p-3">
-            <div className="text-[11px] uppercase text-tf-secondary">
+            <div className="text-xs uppercase text-tf-secondary">
               {t('dashboard.system.status.relay_http_label')}
             </div>
             <div className="mt-1 font-mono text-sm font-bold text-tf-orange">
@@ -684,7 +680,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           </div>
           <div className="tf-surface-alt p-3">
-            <div className="text-[11px] uppercase text-tf-secondary">
+            <div className="text-xs uppercase text-tf-secondary">
               {t('dashboard.system.status.dns_server_label')}
             </div>
             <div className="mt-1 font-mono text-sm font-bold text-tf-green">

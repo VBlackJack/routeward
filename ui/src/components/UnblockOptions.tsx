@@ -59,7 +59,7 @@ export const UnblockOptions: React.FC<UnblockOptionsProps> = ({
     <div className="space-y-3 rounded-tf-md border border-tf-border bg-tf-surface-alt p-3">
       {canLimit && (
         <fieldset className="flex flex-wrap items-center gap-3 text-xs text-tf-primary">
-          <legend className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-tf-secondary">
+          <legend className="mb-1 text-xs font-semibold uppercase tracking-wider text-tf-secondary">
             {t('unblock.duration.legend')}
           </legend>
           {UNBLOCK_DURATIONS.map((value) => (

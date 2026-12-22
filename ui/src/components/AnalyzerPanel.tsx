@@ -164,7 +164,7 @@ export const AnalyzerPanel: React.FC<AnalyzerPanelProps> = ({
                   </h4>
                   <p className="text-xs text-tf-secondary">{textFor(finding, 'body')}</p>
                   <p className="text-xs text-tf-primary">{textFor(finding, 'fix')}</p>
-                  <p className="text-[11px] text-tf-secondary">
+                  <p className="text-xs text-tf-secondary">
                     {t('analyzer.evidence', { count: finding.evidenceCount })}
                     {finding.lastSeen
                       ? ` - ${t('analyzer.last_seen', { time: formatLogTime(finding.lastSeen) })}`

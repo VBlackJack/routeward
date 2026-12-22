@@ -174,7 +174,7 @@ export const RuleEditorModal: React.FC<RuleEditorModalProps> = ({
                       <button
                         type="button"
                         onClick={() => appendProcessPattern('msedge.exe', 'simple')}
-                        className="rounded border border-tf-cyan/40 bg-tf-cyan/10 px-2 py-0.5 text-[10px] font-semibold text-tf-cyan hover:bg-tf-cyan/20"
+                        className="rounded border border-tf-cyan/40 bg-tf-cyan/10 px-2 py-0.5 text-xs font-semibold text-tf-cyan hover:bg-tf-cyan/20"
                       >
                         + {t('rules.simple.quick_edge_chip')}
                       </button>
@@ -183,7 +183,7 @@ export const RuleEditorModal: React.FC<RuleEditorModalProps> = ({
                         onClick={() => {
                           void loadSystemApps();
                         }}
-                        className="flex items-center gap-1 text-[11px] font-semibold text-tf-cyan hover:underline"
+                        className="flex items-center gap-1 text-xs font-semibold text-tf-cyan hover:underline"
                       >
                         <FolderSearch className="h-3 w-3" />
                         {t('rules.modal.add.pick_app')}
@@ -232,14 +232,14 @@ export const RuleEditorModal: React.FC<RuleEditorModalProps> = ({
                   return (
                     <>
                       {changed.length > 0 && (
-                        <p className="mt-1 text-[11px] font-semibold text-tf-green">
+                        <p className="mt-1 text-xs font-semibold text-tf-green">
                           {t('rules.simple.app_name_completed', {
                             name: changed.join(', ')
                           })}
                         </p>
                       )}
                       {unmatched.length > 0 && (
-                        <p className="mt-1 text-[11px] font-semibold text-tf-orange">
+                        <p className="mt-1 text-xs font-semibold text-tf-orange">
                           {t('rules.simple.app_not_running_warning', {
                             app: unmatched.join(', ')
                           })}
@@ -254,7 +254,7 @@ export const RuleEditorModal: React.FC<RuleEditorModalProps> = ({
                   return (preview.normalizedFromUrl ||
                     preview.coversSubdomains) &&
                     preview.primaryDomain ? (
-                    <p className="mt-1 text-[11px] font-semibold text-tf-green">
+                    <p className="mt-1 text-xs font-semibold text-tf-green">
                       {t('rules.simple.url_preview', {
                         domain: preview.primaryDomain
                       })}
@@ -284,7 +284,7 @@ export const RuleEditorModal: React.FC<RuleEditorModalProps> = ({
                             {app.name}
                           </span>
                           <span
-                            className={`ml-2 shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                            className={`ml-2 shrink-0 rounded px-1.5 py-0.5 text-xs font-bold ${
                               app.running
                                 ? 'bg-tf-green/20 text-tf-green'
                                 : 'bg-tf-surface text-tf-secondary'
@@ -323,14 +323,14 @@ export const RuleEditorModal: React.FC<RuleEditorModalProps> = ({
                     return (preview.normalizedFromUrl ||
                       preview.coversSubdomains) &&
                       preview.primaryDomain ? (
-                      <p className="mt-1 text-[11px] font-semibold text-tf-green">
+                      <p className="mt-1 text-xs font-semibold text-tf-green">
                         {t('rules.simple.url_preview', {
                           domain: preview.primaryDomain
                         })}
                       </p>
                     ) : null;
                   })()}
-                  <p className="mt-1 text-[11px] text-tf-secondary">
+                  <p className="mt-1 text-xs text-tf-secondary">
                     {t('rules.simple.optional_site_hint')}
                   </p>
                 </div>
@@ -350,7 +350,7 @@ export const RuleEditorModal: React.FC<RuleEditorModalProps> = ({
                           mergeCommaPattern(prev, 'msedge.exe')
                         )
                       }
-                      className="rounded border border-tf-cyan/40 bg-tf-cyan/10 px-2 py-0.5 text-[10px] font-semibold text-tf-cyan hover:bg-tf-cyan/20"
+                      className="rounded border border-tf-cyan/40 bg-tf-cyan/10 px-2 py-0.5 text-xs font-semibold text-tf-cyan hover:bg-tf-cyan/20"
                     >
                       + {t('rules.simple.quick_edge_chip')}
                     </button>
@@ -481,7 +481,7 @@ export const RuleEditorModal: React.FC<RuleEditorModalProps> = ({
               onClick={() => {
                 void loadSystemApps();
               }}
-              className="flex items-center gap-1 text-[11px] font-semibold text-tf-cyan hover:underline"
+              className="flex items-center gap-1 text-xs font-semibold text-tf-cyan hover:underline"
             >
               <FolderSearch className="h-3 w-3" />
               {t('rules.modal.add.pick_app')}
@@ -517,7 +517,7 @@ export const RuleEditorModal: React.FC<RuleEditorModalProps> = ({
                         {app.name}
                       </span>
                       <span
-                        className={`ml-2 shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                        className={`ml-2 shrink-0 rounded px-1.5 py-0.5 text-xs font-bold ${
                           app.running
                             ? 'bg-tf-green/20 text-tf-green'
                             : 'bg-tf-surface text-tf-secondary'
@@ -561,7 +561,7 @@ export const RuleEditorModal: React.FC<RuleEditorModalProps> = ({
             />
           </div>
         </div>
-        <p className="text-[11px] text-tf-secondary">
+        <p className="text-xs text-tf-secondary">
           {t('rules.modal.add.negation_hint')}
         </p>
 

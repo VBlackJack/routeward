@@ -29,7 +29,9 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     globals: true,
-    pool: 'vmThreads'
+    pool: 'vmThreads',
+    // Without this, Vitest empties stylesheets, `?raw` included, and the text size guard reads nothing.
+    css: { include: [/src[\\/].*\.css/] }
   },
   build: {
     // routeward-desktop embeds a single app.js + app.css bundle via include_bytes!.

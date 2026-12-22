@@ -102,7 +102,7 @@ mod tests {
     #[test]
     fn resolves_french_and_english_keys() {
         let i18n = I18nRegistry::new("fr");
-        assert_eq!(i18n.t("app.header.engine.running"), "Intercepteur Actif");
+        assert_eq!(i18n.t("app.header.engine.running"), "Intercepteur actif");
         i18n.set_locale("en");
         assert_eq!(i18n.t("app.header.engine.running"), "Interceptor Active");
     }

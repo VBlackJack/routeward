@@ -45,7 +45,7 @@ export const TemporaryRuleBadge: React.FC<TemporaryRuleBadgeProps> = ({ expiresA
   return (
     <span
       data-testid="temporary-rule-badge"
-      className="ml-2 inline-flex items-center gap-1 rounded bg-tf-orange/15 px-1.5 py-0.5 text-[10px] font-semibold text-tf-orange"
+      className="ml-2 inline-flex items-center gap-1 rounded bg-tf-orange/15 px-1.5 py-0.5 text-xs font-semibold text-tf-orange"
     >
       <Timer className="h-3 w-3" />
       {t('rules.temporary.badge', { time: t(text.key, text.params) })}

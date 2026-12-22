@@ -70,12 +70,12 @@ export const ConfirmApplyModal: React.FC<ConfirmApplyModalProps> = ({
         {warning && (
           <p
             role="alert"
-            className="mt-3 rounded-tf-md border border-tf-orange/40 bg-tf-orange/10 p-2.5 text-[11px] text-tf-primary"
+            className="mt-3 rounded-tf-md border border-tf-orange/40 bg-tf-orange/10 p-2.5 text-xs text-tf-primary"
           >
             {warning}
           </p>
         )}
-        <p className="mt-3 text-[11px] text-tf-secondary">
+        <p className="mt-3 text-xs text-tf-secondary">
           {t('dashboard.confirm.undo_hint')}
         </p>
         <div className="mt-5 flex justify-end gap-2 border-t border-tf-border pt-4">

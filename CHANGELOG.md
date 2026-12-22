@@ -22,9 +22,14 @@ Format follows Keep a Changelog and RouteWard Calendar Versioning (`vYYYY.MMDD.N
 - Windows: a packet larger than the receive buffer stopped the whole interception. The buffer now holds the largest packet, and an oversized one is skipped.
 - Windows: child processes inherited the UDP sockets of the engine, which could keep its ports in use after a stop.
 - An application that kept a DNS answer longer than the Fake-IP lifetime was cut when it reconnected. Each connection now extends the mapping.
-- Local network cut by the kill switch: traffic whose program cannot be identified, such as Windows file sharing (SMB) sent by the kernel, now follows the address and domain rules, so the supplied local network rule and the "Router & Printers" pack apply to it. Direct is accepted only for a named destination, never for a port-only or catch-all rule.
+- Local network cut by the kill switch: traffic whose program cannot be identified, such as Windows file sharing (SMB) sent by the kernel, now follows the address and domain rules, so the supplied local network rule and the "Router and printers" pack apply to it. Direct is accepted only for a named destination, never for a port-only or catch-all rule.
 
 ### Changed
+- Simple mode, Home: shorter page. The number of blocked connections, formerly "Leaks & Blocks Stopped", is now a neutral figure that opens the blocked list; the duplicate badge, card and buttons are gone.
+- Simple mode, My apps and sites: your own rules come first, the rules supplied by RouteWard are folded at the bottom, and the local network pack says when it is already active.
+- One control, Via proxy / Normal connection / Block, in the app cards and in Activity. A choice that only comes from the default action is drawn lighter than yours, and a normal connection is no longer shown in green.
+- Activity: a badge says when the latest connections of an app were blocked, partly blocked, or sent directly although the app is set to the proxy, for example when the proxy fails with the kill switch off. The Blocked filter follows it.
+- Text is never smaller than 12 px. French labels use sentence case and correct plurals.
 - Windows, UDP: with a proxy as default action and `unknownProcessAction` set to block, the datagrams of an unknown program are now really blocked, like its TCP connections; they used to be refused to the program and still sent through the proxy.
 - Rule preview: the answer for an unknown program is now the decision of the packet interceptor, whatever the default action.
 - New profiles: the supplied local network rule also covers link-local and IPv6 private ranges (`169.254.0.0/16`, `fc00::/7`, `fe80::/10`). Existing profiles are not modified.

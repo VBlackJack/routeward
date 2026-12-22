@@ -83,7 +83,7 @@ export const DaemonDisconnectedBanner: React.FC<DaemonDisconnectedBannerProps> =
           </div>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <span className="rounded bg-tf-red/20 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-tf-primary">
+          <span className="rounded bg-tf-red/20 px-2 py-0.5 font-mono text-xs font-bold uppercase text-tf-primary">
             {t('app.daemon_banner.reconnecting_badge')}
           </span>
           {canStartDaemonFromUi(osName) && (

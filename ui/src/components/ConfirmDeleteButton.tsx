@@ -95,7 +95,7 @@ export const ConfirmDeleteButton: React.FC<ConfirmDeleteButtonProps> = ({
       }}
     >
       {warningText && (
-        <span className="rounded bg-tf-orange/15 px-1.5 py-0.5 text-[10px] font-semibold text-tf-orange">
+        <span className="rounded bg-tf-orange/15 px-1.5 py-0.5 text-xs font-semibold text-tf-orange">
           {warningText}
         </span>
       )}
@@ -103,7 +103,7 @@ export const ConfirmDeleteButton: React.FC<ConfirmDeleteButtonProps> = ({
         type="button"
         onClick={onConfirm}
         aria-label={`${t('app.confirm_delete.confirm')}: ${ariaLabel}`}
-        className="rounded-tf-sm bg-tf-red px-2 py-1 text-[11px] font-bold text-tf-bg transition hover:opacity-90"
+        className="rounded-tf-sm bg-tf-red px-2 py-1 text-xs font-bold text-tf-bg transition hover:opacity-90"
       >
         {t('app.confirm_delete.confirm')}
       </button>
@@ -112,7 +112,7 @@ export const ConfirmDeleteButton: React.FC<ConfirmDeleteButtonProps> = ({
         type="button"
         onClick={handleCancel}
         aria-label={`${t('app.confirm_delete.cancel')}: ${ariaLabel}`}
-        className="rounded-tf-sm border border-tf-border bg-tf-surface-alt px-2 py-1 text-[11px] font-semibold text-tf-secondary hover:text-tf-primary"
+        className="rounded-tf-sm border border-tf-border bg-tf-surface-alt px-2 py-1 text-xs font-semibold text-tf-secondary hover:text-tf-primary"
       >
         {t('app.confirm_delete.cancel')}
       </button>

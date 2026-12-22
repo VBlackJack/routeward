@@ -266,8 +266,8 @@ Restart the listed applications (or reload the page or reconnect the session) so
 
 - **Internet stops while RouteWard is minimized to the tray**: RouteWard displays a native Windows warning notification when the upstream proxy stops responding and the kill-switch protects your real IP. Right-click the colored tray icon and choose **Pause for 15 minutes** (or open RouteWard and switch to another proxy using **Make Primary**).
 - **A specific app or website stopped working**: Click **App not working?** on Home in Simple mode to allow that app or website directly in one click.
-- **A website exclusion rule seems ignored**: Check the **Where does a website go?** bar in **My Apps & Sites**. If a broader rule overrides it, RouteWard flags the rule with a 1-click **Move First** button.
-- **Home router (`192.168.x.x`), file share or Wi-Fi printer cannot be reached**: Enable the 1-click **Router & Printers (Local Network)** pack in **My Apps & Sites**. It also covers Windows file sharing, whose traffic comes from the system and not from an identifiable program. For a single device, use **Allow this address** in **Activity > Blocked**.
+- **A website exclusion rule seems ignored**: Check the **Where does a website go?** bar in **My apps and sites**. If a broader rule overrides it, RouteWard flags the rule with a 1-click **Move first** button.
+- **Home router (`192.168.x.x`), file share or Wi-Fi printer cannot be reached**: Check the **Router and printers (local network)** pack in **My apps and sites**: it says **Already active** when the local network rule supplied by RouteWard is in place, otherwise tick it. It also covers Windows file sharing, whose traffic comes from the system and not from an identifiable program. For a single device, use **Allow this address** in **Activity > Blocked**.
 
 ## 15. "Exit" Keeps Protecting in the Background
 
@@ -287,7 +287,7 @@ An upgrade keeps protection on when it was on before: after installing a new ver
 
 ## 16. What Is Blocked, Why, and How to Unblock It
 
-Open **Activity**, then the **Blocked** tab. Every connection RouteWard stopped is listed, grouped by app and then by site, with the reason in plain words, the rule that applied, the last time it happened, and how many times. The **Home** page also shows a shortcut to this tab as soon as something was blocked.
+Open **Activity**, then the **Blocked** tab. Every connection RouteWard stopped is listed, grouped by app and then by site, with the reason in plain words, the rule that applied, the last time it happened, and how many times. On **Home**, **See what was blocked** next to the number of blocked connections opens this tab. In **Connections**, a badge next to the app name says when its latest connections were blocked, partly blocked, or sent directly although the app is set to the proxy: the choice shown on the right is the setting of the app, not what happened.
 
 **Unblock something**
 

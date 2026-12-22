@@ -29,7 +29,7 @@
     "system_proxy": {
       "active": "Proxy système actif",
       "inactive": "Proxy système désactivé",
-      "tooltip": "Activer / Désactiver le Proxy Système Windows (127.0.0.1:10809)"
+      "tooltip": "Activer / Désactiver le proxy système de Windows (127.0.0.1:10809)"
     },
     "experience_mode": {
       "simple": "Simple",
@@ -69,8 +69,8 @@
         "subtitle": "Intercepteur réseau par processus multiplateforme"
       },
       "engine": {
-        "running": "Intercepteur Actif",
-        "stopped": "Intercepteur en Pause",
+        "running": "Intercepteur actif",
+        "stopped": "Intercepteur en pause",
         "start": "Activer la protection",
         "pause": "Désactiver",
         "start_protection": "Démarrer la protection",
@@ -268,12 +268,11 @@
   "dashboard": {
     "health_banner": {
       "quick_wizard_cta": "Ouvrir l'assistant de configuration",
-      "choose_apps_cta": "Choisir mes applications",
-      "switch_expert_cta": "Afficher les outils experts"
+      "choose_apps_cta": "Choisir mes applications"
     },
     "simple": {
       "metric_protected_apps": "Règles d'apps protégées",
-      "metric_leaks_blocked": "Fuites et blocages stoppés",
+      "metric_leaks_blocked": "Connexions bloquées",
       "metric_protected_traffic": "Trafic total traité",
       "proxy_summary_label": "Serveur proxy actif",
       "direct_filter_mode_title": "Sans proxy (connexion directe)",
@@ -503,7 +502,7 @@
   },
   "connections": {
     "simple": {
-      "title": "Activité Réseau des Applications",
+      "title": "Activité réseau des applications",
       "subtitle": "Voyez comment chaque application se connecte et changez son routage en un clic.",
       "search_placeholder": "Rechercher une application ou un site web...",
       "filter_all": "Tout",
@@ -517,7 +516,9 @@
       "no_apps": "Aucune activité d'application ne correspond à votre filtre.",
       "empty_paused_cta": "Activer la protection pour voir l'activité",
       "empty_refresh_cta": "Actualiser les applications actives",
-      "switch_expert_cta": "Afficher les outils experts"
+      "outcome_blocked": "Bloqué",
+      "outcome_partly_blocked": "Bloqué en partie",
+      "outcome_direct": "Connexion directe"
     },
     "toolbar": {
       "search": {
@@ -530,12 +531,12 @@
         "closed": "Fermés"
       },
       "scan_os": {
-        "button": "Scanner Sockets OS Réels"
+        "button": "Scanner les sockets réels du système"
       },
       "export_csv": "Exporter CSV",
       "export_json": "Exporter JSON",
       "clear": {
-        "button": "Purger les Fermées"
+        "button": "Purger les fermées"
       }
     },
     "table": {
@@ -549,7 +550,7 @@
         "header": "Proto"
       },
       "rule": {
-        "header": "Règle Appliquée"
+        "header": "Règle appliquée"
       },
       "route": {
         "header": "Route / Proxy"
@@ -572,23 +573,23 @@
     },
     "inspector": {
       "drawer": {
-        "title": "Inspecteur de Socket & Connexion",
+        "title": "Inspecteur de socket et connexion",
         "subtitle": "Créez une règle de routage instantanée en 1 clic à partir de ce processus ou domaine",
-        "process_section": "Attribution du Processus Système",
+        "process_section": "Attribution du processus système",
         "pid_label": "Identifiant PID",
         "executable_label": "Exécutable",
-        "path_label": "Chemin Complet",
-        "destination_section": "Destination & DNS Anti-Fuite",
-        "remote_endpoint": "Hôte Distant",
-        "resolved_domain": "Domaine Original (Fake-IP)",
-        "matched_rule": "Règle Appliquée",
+        "path_label": "Chemin complet",
+        "destination_section": "Destination et DNS anti-fuite",
+        "remote_endpoint": "Hôte distant",
+        "resolved_domain": "Domaine original (Fake-IP)",
+        "matched_rule": "Règle appliquée",
         "error_detail": "Motif du blocage / erreur",
-        "quick_actions_title": "Création de Règle en 1 Clic & Contrôle Socket",
-        "route_process_proxy": "Router ce Processus via Proxy",
-        "route_process_direct": "Exempter ce Processus (DIRECT)",
-        "block_process": "Bloquer cet Exécutable",
-        "block_domain": "Bloquer ce Domaine Cible",
-        "terminate_socket": "Fermer la Connexion Active",
+        "quick_actions_title": "Création de règle en 1 clic et contrôle du socket",
+        "route_process_proxy": "Router ce processus via proxy",
+        "route_process_direct": "Exempter ce processus (DIRECT)",
+        "block_process": "Bloquer cet exécutable",
+        "block_domain": "Bloquer ce domaine cible",
+        "terminate_socket": "Fermer la connexion active",
         "close": "Fermer l'Inspecteur",
         "see_logs": "Voir les journaux de cette connexion",
         "block_address": "Bloquer cette adresse"
@@ -601,7 +602,7 @@
   "proxies": {
     "external_explainer": {
       "title": "RouteWard est un routeur de trafic, pas un serveur proxy intégré",
-      "desc": "Configurez ci-dessous votre propre serveur proxy externe SOCKS5, HTTP ou HTTPS (tunnel SSH, Tor, passerelle VPN ou proxy d'entreprise). Sans proxy actif, RouteWard fonctionne en Mode Filtrage Direct."
+      "desc": "Configurez ci-dessous votre propre serveur proxy externe SOCKS5, HTTP ou HTTPS (tunnel SSH, Tor, passerelle VPN ou proxy d'entreprise). Sans proxy actif, RouteWard fonctionne en mode filtrage direct."
     },
     "simple": {
       "title": "Mon proxy",
@@ -622,7 +623,7 @@
       "test_connection": "Vérifier la connexion",
       "failover_title": "Bascule automatique sur proxy de secours",
       "failover_desc": "Si votre proxy principal ne répond plus, RouteWard bascule automatiquement vers vos autres proxies actifs.",
-      "failover_chain_name": "Proxy de Secours Automatique",
+      "failover_chain_name": "Proxy de secours automatique",
       "failover_enabled": "Actif",
       "failover_disabled": "Désactivé",
       "failover_applied_toast": "Secours automatique activé sur vos règles proxy",
@@ -640,31 +641,31 @@
     },
     "section": {
       "servers": {
-        "title": "Serveurs Proxy en Amont",
-        "add": "Ajouter un Serveur Proxy",
+        "title": "Serveurs proxy en amont",
+        "add": "Ajouter un serveur proxy",
         "import_uri": "Importer URI (socks5://, socks4://, http://, https://)",
-        "test_all": "Tester Tous les Proxies"
+        "test_all": "Tester tous les proxies"
       },
       "chains": {
-        "title": "Chaînes Multi-Sauts & Groupes Intelligents",
-        "subtitle": "Encapsulation séquentielle (Multi-Hop) ou bascule automatique (Failover / Latence Minimale)",
-        "add": "Créer une Chaîne / Groupe",
+        "title": "Chaînes multi-sauts et groupes intelligents",
+        "subtitle": "Encapsulation séquentielle (multi-hop) ou bascule automatique (failover / latence minimale)",
+        "add": "Créer une chaîne / un groupe",
         "hops_one": "{{count}} noeud",
         "hops_other": "{{count}} noeuds",
-        "delete": "Supprimer la Chaîne"
+        "delete": "Supprimer la chaîne"
       }
     },
     "strategy": {
       "mode": {
-        "sequence": "Séquence Multi-Sauts (Entrée -> Sortie)",
-        "failover": "Bascule Haute-Disponibilité (Failover)",
-        "lowest_latency": "Latence Minimale Automatique (Auto-RTT)",
-        "load_balance": "Répartition de Charge (Round-Robin)"
+        "sequence": "Séquence multi-sauts (entrée -> sortie)",
+        "failover": "Bascule haute disponibilité (failover)",
+        "lowest_latency": "Latence minimale automatique (auto-RTT)",
+        "load_balance": "Répartition de charge (round-robin)"
       }
     },
     "card": {
       "action": {
-        "test": "Tester Latence & UDP",
+        "test": "Tester latence et UDP",
         "testing": "Test en cours...",
         "copy_uri": "Copier l'URI",
         "edit": "Modifier / Mot de passe",
@@ -672,9 +673,9 @@
       },
       "badge": {
         "udp_ready": "Support UDP",
-        "tcp_only": "TCP Uniquement",
+        "tcp_only": "TCP uniquement",
         "tls_enabled": "TLS",
-        "tls_insecure": "TLS Non vérifié",
+        "tls_insecure": "TLS non vérifié",
         "password_set": "Mot de passe défini",
         "untested": "Non testé",
         "exit_ip": "IP de sortie",
@@ -683,8 +684,8 @@
     },
     "modal": {
       "add_proxy": {
-        "title": "Configurer un Serveur Proxy",
-        "edit_title": "Modifier le Serveur Proxy",
+        "title": "Configurer un serveur proxy",
+        "edit_title": "Modifier le serveur proxy",
         "quick_paste_label": "Astuce : collez directement un lien proxy (optionnel)",
         "quick_paste_placeholder": "socks5://user:pass@proxy.example.com:1080#MonProxy",
         "quick_paste_applied": "Champs pré-remplis depuis votre lien proxy",
@@ -704,29 +705,29 @@
         "tls_label": "Activer le transport TLS",
         "tls_skip_verify_label": "Ignorer la vérification du certificat TLS (Non sécurisé - labo uniquement)",
         "sspi_hint": "Astuce : pour les proxies NTLM/Negotiate, laissez vide pour la session Windows ou saisissez DOMAINE\\identifiant",
-        "submit": "Enregistrer le Proxy",
+        "submit": "Enregistrer le proxy",
         "cancel": "Annuler",
         "quick_paste_invalid": "Lien non reconnu. Exemple : socks5://utilisateur:motdepasse@proxy.example.com:1080 ou 192.168.1.10:8080",
         "show_password": "Afficher le mot de passe",
         "hide_password": "Masquer le mot de passe"
       },
       "import_uri": {
-        "title": "Import en Lot de Proxies (URI ou Abonnement Base64)",
+        "title": "Import en lot de proxies (URI ou abonnement Base64)",
         "subtitle": "Collez des URI de proxy (socks5://, http://, https://) ou une charge d'abonnement encodée en Base64",
         "placeholder": "socks5://user:pass@proxy.example.com:1080#ExternalSocks\nhttps://user:pass@edge.example.com:443?sni=edge.example.com#EdgeHttps",
-        "submit": "Importer les Proxies",
+        "submit": "Importer les proxies",
         "cancel": "Annuler"
       },
       "add_chain": {
-        "title": "Construire une Chaîne ou un Groupe Intelligent",
+        "title": "Construire une chaîne ou un groupe intelligent",
         "name_label": "Nom de la chaîne / du groupe",
-        "strategy_label": "Stratégie de Routage",
+        "strategy_label": "Stratégie de routage",
         "select_hop": "Ajouter un noeud proxy",
         "sequence_label": "Noeuds sélectionnés",
         "move_hop_up": "Monter le saut",
         "move_hop_down": "Descendre le saut",
         "remove_hop": "Retirer le saut",
-        "submit": "Enregistrer la Chaîne",
+        "submit": "Enregistrer la chaîne",
         "cancel": "Annuler"
       }
     },
@@ -756,13 +757,12 @@
       "hours_minutes": "{{hours}} h {{minutes}} min"
     },
     "simple": {
-      "title": "Mes Applications & Sites",
+      "title": "Mes applications et sites",
       "subtitle": "Choisissez quelles applications ou sites passent par votre proxy, en direct, ou restent bloqués.",
-      "add_button": "Ajouter une App ou un Site",
-      "custom_rules_title": "Règles Personnalisées",
-      "custom_rules_empty": "Aucune règle personnalisée. Utilisez les cartes ci-dessus ou ajoutez une app/un site.",
+      "add_button": "Ajouter une app ou un site",
+      "custom_rules_title": "Mes règles",
       "type_app": "Application",
-      "type_site": "Site Web",
+      "type_site": "Site web",
       "target_app_label": "Nom de l'application (ex. firefox.exe ou spotify)",
       "target_app_placeholder": "spotify.exe",
       "target_site_label": "Adresse du site web (ex. exemple.com ou collez un lien)",
@@ -785,15 +785,15 @@
       "detected_apps_subtitle": "Choisissez une application déjà installée ou ouverte sans taper de nom de fichier.",
       "detected_apps_load": "Scanner mes applications",
       "detected_apps_search": "Rechercher une application...",
-      "packs_title": "Packs de protection & compatibilité en 1 clic",
+      "packs_title": "Packs de protection et de compatibilité",
       "packs_subtitle": "Utiles même sans proxy : activez ou désactivez ces protections instantanément.",
-      "pack_lan_title": "Box & Imprimantes (Réseau local)",
+      "pack_lan_title": "Box et imprimantes (réseau local)",
       "pack_lan_desc": "Garde toujours un accès direct à votre box Internet, imprimante Wi-Fi et appareils locaux.",
-      "pack_ads_title": "Pubs & Pisteurs",
+      "pack_ads_title": "Pubs et pisteurs",
       "pack_ads_desc": "Bloque les régies publicitaires et domaines de suivi courants.",
       "pack_telemetry_title": "Télémétrie système et applis",
       "pack_telemetry_desc": "Bloque les rapports de diagnostic et collecteurs en arrière-plan.",
-      "pack_social_title": "Mode Focus (Réseaux sociaux)",
+      "pack_social_title": "Mode concentration (réseaux sociaux)",
       "pack_social_desc": "Bloque temporairement TikTok, Instagram, X, Facebook et Reddit.",
       "shadowed_warning": "Masquée par \"{{blocker}}\"",
       "promote_first": "Faire passer en premier",
@@ -808,79 +808,80 @@
       "app_not_running_warning": "Aucune application en cours d'exécution ne correspond à \"{{app}}\". La règle s'appliquera dès que cette application démarrera.",
       "targets_addresses_one": "{{count}} plage d'adresses",
       "targets_addresses_other": "{{count}} plages d'adresses",
-      "targets_more": "+{{count}} autres",
       "protocol_any": "Tous",
       "addresses_label": "Adresses ou réseaux (séparés par des virgules, ex. 192.168.1.10)",
-      "tester_hosts_hint": "L'adresse seule et sa version \"www.\" sont vérifiées."
+      "tester_hosts_hint": "L'adresse seule et sa version \"www.\" sont vérifiées.",
+      "pack_supplied": "Déjà actif, fourni par RouteWard",
+      "targets_more_one": "+{{count}} autre",
+      "targets_more_other": "+{{count}} autres"
     },
     "header": {
-      "title": "Règles de Routage par Processus et Destination",
+      "title": "Règles de routage par processus et destination",
       "subtitle": "Les règles sont évaluées par ordre de priorité croissant. La première correspondance s'applique.",
-      "add_button": "Nouvelle Règle",
-      "presets_button": "Modèles de Règles en 1 Clic",
+      "add_button": "Nouvelle règle",
+      "presets_button": "Modèles de règles en 1 clic",
       "import_foxyproxy": "Importer FoxyProxy JSON"
     },
     "presets": {
       "dev_toolchains": {
-        "name": "Outils de Développement (git, cargo, npm, docker)",
+        "name": "Outils de développement (git, cargo, npm, docker)",
         "desc": "Route les outils CLI et dépôts de paquets via votre proxy principal"
       },
       "privacy_browsers": {
-        "name": "Navigateurs Web via Chaîne Furtive",
+        "name": "Navigateurs web via chaîne furtive",
         "desc": "Route le trafic HTTP/HTTPS de Firefox, Brave, Chrome et Edge via une chaîne multi-sauts"
       },
       "block_telemetry": {
-        "name": "Bloquer la Télémétrie OS & Applications",
+        "name": "Bloquer la télémétrie du système et des applications",
         "desc": "Bloque les processus de télémétrie en arrière-plan et les domaines d'analyse"
       },
       "rfc1918_direct": {
-        "name": "Exempter le Réseau Local & RFC 1918 (DIRECT)",
+        "name": "Exempter le réseau local et RFC 1918 (DIRECT)",
         "desc": "Garantit un accès direct aux sous-réseaux privés (127.0.0.0/8, 192.168.0.0/16, 10.0.0.0/8, *.local)"
       },
       "edge_foxyproxy": {
-        "name": "Routage Edge & Navigateurs (Remplacement FoxyProxy)",
+        "name": "Routage Edge et navigateurs (remplacement FoxyProxy)",
         "desc": "Route le trafic HTTP/HTTPS de msedge.exe via proxy tout en excluant localhost, *.local, *.lan et le LAN avec '!'"
       }
     },
     "visual_apps": {
-      "section_title": "Mes Applications - Routage Visuel en 1 Clic",
-      "section_subtitle": "Choisissez comment chaque catégorie d'application doit se connecter à Internet, sans avoir à connaître les noms de fichiers .exe ou les ports.",
-      "status_default": "Par défaut : Connexion normale",
+      "section_title": "Mes applications",
+      "section_subtitle": "Choisissez comment chaque type d'application se connecte.",
       "action_proxy": "Via le proxy",
       "action_direct": "Connexion normale",
       "action_block": "Bloquer",
       "browsers": {
-        "name": "Navigateurs Web",
+        "name": "Navigateurs web",
         "desc": "Firefox, Chrome, Brave, Edge, Opera, Vivaldi"
       },
       "messaging": {
-        "name": "Messageries & VoIP",
+        "name": "Messageries et voix",
         "desc": "Discord, Telegram, Signal, Slack"
       },
       "gaming": {
-        "name": "Jeux & Lanceurs",
+        "name": "Jeux et lanceurs",
         "desc": "Steam, Epic Games, Battle.net, Minecraft"
       },
       "dev": {
-        "name": "Outils Développeur & IA",
+        "name": "Outils développeur et IA",
         "desc": "VS Code, Git, Cargo, Node.js, Python, Docker"
       },
       "media": {
-        "name": "Musique, Vidéo & Streaming",
+        "name": "Musique, vidéo et streaming",
         "desc": "Spotify, VLC, OBS Studio"
       },
       "telemetry": {
-        "name": "Télémétrie & Espions OS",
+        "name": "Télémétrie et espions du système",
         "desc": "Rapports de diagnostic Windows et collecteurs de crash"
       }
     },
     "simulator": {
-      "title": "Testeur d'Évaluation de Règles en Direct",
+      "title": "Testeur d'évaluation de règles en direct",
       "process_placeholder": "Exécutable (ex. firefox.exe ou /usr/bin/curl)",
       "host_placeholder": "Hôte ou IP cible (ex. api.github.com ou 10.0.0.5)",
       "port_placeholder": "Port (ex. 443)",
-      "test_button": "Évaluer la Règle",
-      "matched_rule": "Règle Retenue",
+      "test_button": "Évaluer la règle",
+      "matched_rule": "Règle retenue",
       "resulting_action": "Action",
       "fake_ip_resolved": "Résolu depuis Fake-IP"
     },
@@ -893,7 +894,7 @@
         "header": "Priorité"
       },
       "name": {
-        "header": "Nom de la Règle"
+        "header": "Nom de la règle"
       },
       "processes": {
         "header": "Processus",
@@ -915,7 +916,7 @@
         "chain": "CHAÎNE"
       },
       "controls": {
-        "header": "Ordre & Actions",
+        "header": "Ordre et actions",
         "edit": "Modifier",
         "move_up": "Monter la priorité",
         "move_down": "Descendre la priorité",
@@ -924,28 +925,28 @@
     },
     "modal": {
       "add": {
-        "title": "Nouvelle Règle de Routage",
-        "edit_title": "Modifier la Règle de Routage",
+        "title": "Nouvelle règle de routage",
+        "edit_title": "Modifier la règle de routage",
         "name_label": "Nom de la règle",
         "priority_label": "Priorité (Plus petit exécuté en premier)",
         "processes_label": "Noms d'exécutables / Globs (séparés par virgule)",
         "domains_label": "Masques de domaines (séparés par virgule, ex. *.example.com)",
         "cidrs_label": "Sous-réseaux IP / CIDR (séparés par virgule, ex. 192.168.0.0/16)",
-        "ports_label": "Port ou Plage (ex. 80, 443, 8000-9000)",
+        "ports_label": "Port ou plage (ex. 80, 443, 8000-9000)",
         "protocol_label": "Protocole",
-        "action_type_label": "Action de Routage",
-        "action_target_label": "Proxy ou Chaîne Cible",
+        "action_type_label": "Action de routage",
+        "action_target_label": "Proxy ou chaîne cible",
         "negation_hint": "Astuce : préfixez un motif par '!' pour l'exclure (ex. !*.internal, !192.168.0.0/16)",
         "pick_app": "Choisir une application...",
         "pick_app_loading": "Analyse des applications...",
         "pick_app_running": "Active",
         "pick_app_installed": "Installée",
         "pick_app_empty": "Aucune application détectée",
-        "submit": "Enregistrer la Règle",
+        "submit": "Enregistrer la règle",
         "cancel": "Annuler"
       },
       "foxyproxy": {
-        "title": "Importer un export FoxyProxy JSON (Edge & Navigateurs)",
+        "title": "Importer un export FoxyProxy JSON (Edge et navigateurs)",
         "subtitle": "Collez un export JSON FoxyProxy (v6/v7/v8+) ou chargez un fichier .json. Jokers, regex et exclusions ('!') deviennent des règles système.",
         "process_label": "Filtre d'application cible (Optionnel, séparé par virgule)",
         "process_placeholder": "msedge.exe, chrome.exe",
@@ -965,6 +966,24 @@
       "policy_fragmented_udp": "Protection contre les paquets UDP fragmentés",
       "policy_local_name": "Protection des noms du réseau local",
       "policy_fake_ip": "Protection contre les adresses DNS périmées"
+    },
+    "builtin": {
+      "title": "Règles fournies par RouteWard ({{count}})",
+      "label": "fournie",
+      "local": {
+        "name": "Réseau local et cet ordinateur",
+        "desc": "Votre box, votre imprimante et vos appareils sont toujours joints directement."
+      },
+      "telemetry": {
+        "name": "Envoi de statistiques d'usage bloqué",
+        "desc": "Les adresses qui servent à envoyer des statistiques d'usage sont bloquées."
+      },
+      "off": "Désactivée : cette règle n'est pas appliquée."
+    },
+    "route_choice": {
+      "group_label": "Connexion de {{app}}",
+      "by_default": "par défaut",
+      "mixed": "choix différents"
     }
   },
   "dns": {
@@ -1263,7 +1282,7 @@
   },
   "glossary": {
     "modal": {
-      "title": "Comprendre RouteWard - Guide & Lexique",
+      "title": "Comprendre RouteWard - guide et lexique",
       "subtitle": "Explications simples des mots utilisés dans RouteWard.",
       "close": "J'ai compris"
     },
@@ -1348,11 +1367,11 @@
       "title": "Intégration système et profil",
       "subtitle": "Mode d'interception avancé, proxy système, auto-config PAC, démarrage et sauvegarde JSON.",
       "interception_mode_label": "Mode du moteur d'interception",
-      "system_proxy_label": "Proxy Système Windows (Relais HTTP)",
+      "system_proxy_label": "Proxy système de Windows (relais HTTP)",
       "pac_title": "Configuration automatique PAC de Windows (Edge et navigateurs)",
       "pac_desc": "Sert un script PAC local FindProxyForURL reflétant vos règles (127.0.0.1 uniquement).",
-      "pac_enabled": "PAC Actif",
-      "pac_disabled": "PAC Inactif",
+      "pac_enabled": "PAC actif",
+      "pac_disabled": "PAC inactif",
       "pac_copy": "Copier l'URL",
       "autostart_title": "Démarrer l'application avec Windows",
       "autostart_desc": "Lance RouteWard automatiquement dans la barre système à l'ouverture de votre session Windows.",
@@ -1520,8 +1539,12 @@
       "see_logs": "Voir les journaux"
     },
     "counters": {
-      "line": "Également arrêtés sans savoir quelle application les envoyait : {{syn}} tentatives de connexion et {{udp}} paquets UDP.",
-      "limit": "Limite : une partie du trafic est arrêtée par le système ou par le pare-feu Linux avant que RouteWard sache quelle application l'a envoyé. Ce trafic est seulement compté ici, jamais listé."
+      "line": "Également arrêtés sans savoir quelle application les envoyait : {{attempts}} et {{udp}}.",
+      "limit": "Limite : une partie du trafic est arrêtée par le système ou par le pare-feu Linux avant que RouteWard sache quelle application l'a envoyé. Ce trafic est seulement compté ici, jamais listé.",
+      "attempts_one": "{{count}} tentative de connexion",
+      "attempts_other": "{{count}} tentatives de connexion",
+      "udp_packets_one": "{{count}} paquet UDP",
+      "udp_packets_other": "{{count}} paquets UDP"
     },
     "home": {
       "text_one": "{{count}} connexion a été bloquée.",
@@ -1864,6 +1887,11 @@
       "toast_rule_saved": "Règle enregistrée",
       "confirm_title": "Autoriser cette adresse pour tous les programmes ?",
       "confirm_intro": "{{name}} verra votre vraie adresse IP, quel que soit le programme qui s'y connecte."
+    },
+    "known": {
+      "windows_system": "Système Windows",
+      "windows_telemetry": "Télémétrie Windows",
+      "windows_diagnostics": "Diagnostics Windows"
     }
   }
 }

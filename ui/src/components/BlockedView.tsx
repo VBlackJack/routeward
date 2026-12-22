@@ -217,11 +217,11 @@ export const BlockedView: React.FC<BlockedViewProps> = ({
                     {friendly.displayName}
                   </h3>
                   {friendly.technicalName && (
-                    <span className="rounded bg-tf-surface-alt px-1.5 py-0.5 font-mono text-[10px] text-tf-secondary">
+                    <span className="rounded bg-tf-surface-alt px-1.5 py-0.5 font-mono text-xs text-tf-secondary">
                       {friendly.technicalName}
                     </span>
                   )}
-                  <span className="rounded bg-tf-surface-alt px-2 py-0.5 text-[11px] font-medium text-tf-secondary">
+                  <span className="rounded bg-tf-surface-alt px-2 py-0.5 text-xs font-medium text-tf-secondary">
                     {t('blocked.row.count', { count: group.total })}
                   </span>
                 </header>
@@ -278,7 +278,7 @@ export const BlockedView: React.FC<BlockedViewProps> = ({
                                   : ''
                               })}
                             </p>
-                            <div className="flex flex-wrap gap-x-3 text-[11px] text-tf-secondary">
+                            <div className="flex flex-wrap gap-x-3 text-xs text-tf-secondary">
                               {entry.matchedRule && (
                                 <span>
                                   {t('blocked.row.rule', {
@@ -340,14 +340,18 @@ export const BlockedView: React.FC<BlockedViewProps> = ({
         </div>
       )}
 
-      <div className="flex items-start gap-2 rounded-tf-md border border-tf-border bg-tf-surface-alt p-3 text-[11px] text-tf-secondary">
+      <div className="flex items-start gap-2 rounded-tf-md border border-tf-border bg-tf-surface-alt p-3 text-xs text-tf-secondary">
         <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-tf-cyan" />
         <div className="space-y-1">
           {unattributed > 0 && (
             <p className="font-semibold text-tf-primary">
               {t('blocked.counters.line', {
-                syn: counters?.droppedUnattributedSyn ?? 0,
-                udp: counters?.droppedUnattributedUdp ?? 0
+                attempts: t('blocked.counters.attempts', {
+                  count: counters?.droppedUnattributedSyn ?? 0
+                }),
+                udp: t('blocked.counters.udp_packets', {
+                  count: counters?.droppedUnattributedUdp ?? 0
+                })
               })}
             </p>
           )}

@@ -83,7 +83,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                 {t('app.header.brand.title')}
               </h1>
               <span
-                className={`flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${pillClass}`}
+                className={`flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-bold ${pillClass}`}
               >
                 <span className={`h-1.5 w-1.5 rounded-full ${dotClass}`} />
                 {statusPillText}

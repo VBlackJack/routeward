@@ -92,6 +92,8 @@ export const UI_CONFIG = {
     USE_CASE: 'rule-uc-'
   } as const,
   /** Name the engine gives the implicit fallback rule; shown through a localized label. */
+  /** Route label the daemon gives a connection that left without a proxy. */
+  ROUTE_DIRECT_LABEL: 'DIRECT',
   ENGINE_DEFAULT_RULE_NAME: 'Default Profile Policy',
   /** Prefix of the technical rule names of the engine's own security decisions. */
   ENGINE_POLICY_RULE_PREFIX: 'SecurityPolicy:',
@@ -103,6 +105,17 @@ export const UI_CONFIG = {
   WINDOWS_EXECUTABLE_SUFFIX: '.exe',
   /** Longest list of targets printed on one Simple rule row before it is summarized. */
   SIMPLE_RULE_TARGETS_PREVIEW: 4,
+  /** Ids of the rules shipped in the default profile. */
+  BUILTIN_LOCAL_RULE_ID: 'rule-local-loopback',
+  BUILTIN_TELEMETRY_RULE_ID: 'rule-telemetry-block',
+  /** Address ranges the local network rule shipped with before link-local ranges were added. */
+  PREVIOUS_LOCAL_RULE_IP_CIDRS: [
+    '127.0.0.0/8',
+    '10.0.0.0/8',
+    '172.16.0.0/12',
+    '192.168.0.0/16',
+    '::1/128'
+  ] as readonly string[],
   DEFAULT_TEST_PORT: 443,
   TOKEN_HEADER: 'X-RouteWard-Token',
   SSE_RECONNECT_DELAY_MS: 1500,
@@ -187,6 +200,7 @@ export const UI_CONFIG = {
    * Each pack owns one or more rules; the engine ANDs processes and domains inside one rule, so a
    * pack that targets both programs and websites is split into one rule per criterion.
    */
+  LOCAL_NETWORK_PACK_ID: 'rule-pack-local-lan',
   SIMPLE_PROTECTION_PACKS: [
     {
       id: 'rule-pack-local-lan',

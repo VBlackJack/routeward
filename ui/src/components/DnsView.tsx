@@ -80,7 +80,7 @@ export const DnsView: React.FC<DnsViewProps> = ({
 
       <div className="tf-card overflow-hidden">
         <table className="w-full text-left text-xs">
-          <thead className="border-b border-tf-border bg-tf-surface-alt text-[11px] uppercase tracking-wider text-tf-secondary">
+          <thead className="border-b border-tf-border bg-tf-surface-alt text-xs uppercase tracking-wider text-tf-secondary">
             <tr>
               <th className="px-4 py-3">{t('dns.table.fake_ip.header')}</th>
               <th className="px-4 py-3">{t('dns.table.domain.header')}</th>

@@ -122,7 +122,7 @@ export const DiagnosticExportModal: React.FC<DiagnosticExportModalProps> = ({
         </div>
 
         <fieldset className="space-y-2 text-xs text-tf-primary">
-          <legend className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-tf-secondary">
+          <legend className="mb-1 text-xs font-semibold uppercase tracking-wider text-tf-secondary">
             {t('diagnostics.export.options')}
           </legend>
           <label className="flex items-center gap-2">
@@ -174,7 +174,7 @@ export const DiagnosticExportModal: React.FC<DiagnosticExportModalProps> = ({
         {!maskDomains && (
           <p
             role="note"
-            className="flex items-start gap-2 rounded-tf-md border border-tf-orange/40 bg-tf-orange/10 p-2.5 text-[11px] text-tf-primary"
+            className="flex items-start gap-2 rounded-tf-md border border-tf-orange/40 bg-tf-orange/10 p-2.5 text-xs text-tf-primary"
           >
             <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-tf-orange" />
             {t('diagnostics.export.sites_warning')}
@@ -189,12 +189,12 @@ export const DiagnosticExportModal: React.FC<DiagnosticExportModalProps> = ({
 
         {bundle && (
           <div className="space-y-2 text-xs">
-            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-tf-secondary">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-tf-secondary">
               {t('diagnostics.export.manifest_title')}
             </h3>
             <table className="w-full text-left">
               <caption className="sr-only">{t('diagnostics.export.manifest_title')}</caption>
-              <thead className="text-[11px] text-tf-secondary">
+              <thead className="text-xs text-tf-secondary">
                 <tr>
                   <th className="py-1 pr-2">{t('diagnostics.export.col_section')}</th>
                   <th className="py-1 text-right">{t('diagnostics.export.col_size')}</th>
@@ -220,13 +220,13 @@ export const DiagnosticExportModal: React.FC<DiagnosticExportModalProps> = ({
               </tfoot>
             </table>
             {redactions.length > 0 && (
-              <p className="text-[11px] text-tf-secondary">
+              <p className="text-xs text-tf-secondary">
                 {t('diagnostics.export.redactions', {
                   list: redactions.map(redactionLabel).join(', ')
                 })}
               </p>
             )}
-            <p className="text-[11px] text-tf-secondary">
+            <p className="text-xs text-tf-secondary">
               {t('diagnostics.export.never_sent')}
             </p>
           </div>

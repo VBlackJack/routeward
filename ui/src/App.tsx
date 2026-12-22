@@ -604,12 +604,12 @@ export const App: React.FC = () => {
               openBlockedTab();
             }}
             onNavigateRules={() => setActiveTab('apps')}
-            onSwitchToExpert={() => handleSetExperienceMode('expert')}
           />
         )}
 
         {activeTab === 'apps' && (
           <RulesView
+            defaultAction={profile.defaultAction}
             rules={profile.rules}
             proxies={profile.proxies}
             chains={profile.chains}
@@ -850,7 +850,7 @@ export const App: React.FC = () => {
               pushToast(t('app.toast.proxy.required_for_rule'), 'warning');
               setActiveTab('proxy');
             }}
-            onSwitchToExpert={() => handleSetExperienceMode('expert')}
+            defaultAction={profile.defaultAction}
             onExportActivity={(fmt) => {
               pushToast(
                 t('app.toast.connection.exported', { format: fmt.toUpperCase() }),

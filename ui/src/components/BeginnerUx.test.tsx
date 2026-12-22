@@ -112,7 +112,6 @@ function renderSimpleHome(
       onUpdateSecurityPolicy={vi.fn()}
       onOpenWizard={vi.fn()}
       onNavigateRules={vi.fn()}
-      onSwitchToExpert={vi.fn()}
       {...extra}
     />
   );
@@ -224,7 +223,6 @@ describe('Beginner UX: shared protection health on the home hero', () => {
       onUpdateSecurityPolicy: vi.fn(),
       onOpenWizard: vi.fn(),
       onNavigateRules: vi.fn(),
-      onSwitchToExpert: vi.fn(),
       onTestPrimaryProxy: vi.fn().mockResolvedValue(report)
     };
     const diagnostics = makeDiagnostics({});

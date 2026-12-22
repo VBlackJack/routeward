@@ -45,6 +45,7 @@ import {
   ProxyChain,
   ProxyNode,
   RoutingRule,
+  RuleAction,
   TrackedConnection
 } from '../types/routeward';
 import {
@@ -62,7 +63,9 @@ import {
   getProgramName,
   isUnidentifiedProgram
 } from '../services/programIdentity';
+import { resolveRouteChoice } from '../services/routeChoice';
 import { ActivityWhy } from './ActivityWhy';
+import { RouteChoice } from './RouteChoice';
 import { ExperienceMode } from './QuickSetupWizardModal';
 
 export interface ConnectionsViewProps {
@@ -71,6 +74,8 @@ export interface ConnectionsViewProps {
   chains?: ProxyChain[];
   /** Saved rules, used so that a repeated quick action replaces the rule it created before. */
   rules?: RoutingRule[];
+  /** What applies to a program that no rule covers. */
+  defaultAction?: RuleAction;
   experienceMode?: ExperienceMode;
   engineRunning?: boolean;
   onEnableProtection?: () => void;
@@ -83,7 +88,6 @@ export interface ConnectionsViewProps {
   /** Range of the stand-in addresses, to tell them from real ones. */
   fakeIpCidr?: string;
   onMissingProxy?: () => void;
-  onSwitchToExpert?: () => void;
   onExportActivity?: (format: 'csv' | 'json') => void;
   /** Opens the logs filtered on one connection and the moment it happened. */
   onSeeLogs?: (connection: TrackedConnection) => void;
@@ -108,6 +112,66 @@ interface AppActivityGroup {
   routeKind: 'proxied' | 'blocked' | 'direct';
   routeLabel: string;
   sampleConn: TrackedConnection;
+  /** What really happened, as opposed to the choice made for the app. */
+  outcome: GroupOutcome | null;
+  /** True when the latest real connection of any destination was blocked. */
+  hasBlocked: boolean;
+}
+
+type GroupOutcome = 'direct' | 'blocked' | 'partly_blocked';
+
+const OUTCOME_LABEL_KEYS: Record<GroupOutcome, string> = {
+  direct: 'connections.simple.outcome_direct',
+  blocked: 'connections.simple.outcome_blocked',
+  partly_blocked: 'connections.simple.outcome_partly_blocked'
+};
+
+const OUTCOME_STYLES: Record<GroupOutcome, string> = {
+  direct: 'bg-tf-orange/20 text-tf-orange',
+  blocked: 'bg-tf-red/20 text-tf-primary',
+  partly_blocked: 'bg-tf-red/20 text-tf-primary'
+};
+
+/** The latest real connection of each destination; socket scan and simulation records are not. */
+function latestPerDestination(members: TrackedConnection[]): TrackedConnection[] {
+  const latest = new Map<string, TrackedConnection>();
+  for (const conn of members) {
+    if (conn.simulated) {
+      continue;
+    }
+    const destination = (conn.resolvedDomain || conn.targetHost).toLowerCase();
+    const known = latest.get(destination);
+    if (!known || Date.parse(conn.startedAt) > Date.parse(known.startedAt)) {
+      latest.set(destination, conn);
+    }
+  }
+  return Array.from(latest.values());
+}
+
+/**
+ * What the row must not hide. Going out directly although the app should use the proxy (site
+ * rule, or proxy failure without kill switch) exposes the real address, so it wins over blocks.
+ */
+function groupOutcome(
+  members: TrackedConnection[],
+  expectsProxy: boolean
+): GroupOutcome | null {
+  const latest = latestPerDestination(members);
+  const exposed = latest.some(
+    (c) =>
+      c.status !== 'blocked' &&
+      c.routeLabel === UI_CONFIG.ROUTE_DIRECT_LABEL &&
+      !isLocalDestination(c.targetHost) &&
+      !isLocalDestination(c.resolvedDomain || c.targetHost)
+  );
+  if (expectsProxy && exposed) {
+    return 'direct';
+  }
+  const blocked = latest.filter((c) => c.status === 'blocked').length;
+  if (blocked === 0) {
+    return null;
+  }
+  return blocked === latest.length ? 'blocked' : 'partly_blocked';
 }
 
 export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
@@ -115,6 +179,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
   proxies,
   chains = [],
   rules = [],
+  defaultAction = { type: 'direct' },
   experienceMode = 'expert',
   engineRunning = true,
   onEnableProtection,
@@ -125,7 +190,6 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
   onAllowAddress,
   fakeIpCidr = '',
   onMissingProxy,
-  onSwitchToExpert,
   onExportActivity,
   onSeeLogs
 }) => {
@@ -142,11 +206,18 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
   const groupedApps = useMemo<AppActivityGroup[]>(() => {
     const q = filterText.trim().toLowerCase();
     const map = new Map<string, AppActivityGroup>();
+    const members = new Map<string, TrackedConnection[]>();
 
     for (const conn of connections) {
       const domainOrHost = conn.resolvedDomain || conn.targetHost;
       const key = activityGroupKey(conn, fakeIpCidr);
       const existing = map.get(key);
+      const groupMembers = members.get(key);
+      if (groupMembers) {
+        groupMembers.push(conn);
+      } else {
+        members.set(key, [conn]);
+      }
       const isBlocked = conn.status === 'blocked';
       const isDirect = conn.routeLabel.toLowerCase().includes('direct');
       const connKind: AppActivityGroup['routeKind'] = isBlocked
@@ -164,7 +235,9 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
           domains: domainOrHost ? [domainOrHost] : [],
           routeKind: connKind,
           routeLabel: conn.routeLabel,
-          sampleConn: conn
+          sampleConn: conn,
+          outcome: null,
+          hasBlocked: false
         });
       } else {
         existing.count += 1;
@@ -184,11 +257,31 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
       }
     }
 
+    for (const group of map.values()) {
+      const { processName, sampleConn } = group;
+      group.hasBlocked = latestPerDestination(members.get(group.key)!).some(
+        (c) => c.status === 'blocked'
+      );
+      group.outcome = groupOutcome(
+        members.get(group.key)!,
+        !isUnidentifiedProgram(processName, sampleConn.processPath) &&
+          resolveRouteChoice(
+            [{ name: processName, path: sampleConn.processPath }],
+            rules,
+            defaultAction
+          ).selected === 'proxy'
+      );
+    }
+
     return Array.from(map.values()).filter((group) => {
-      if (simpleFilter === 'proxied' && group.routeKind !== 'proxied') {
+      if (
+        simpleFilter === 'proxied' &&
+        (group.routeKind !== 'proxied' || group.outcome === 'direct')
+      ) {
         return false;
       }
-      if (simpleFilter === 'blocked' && group.routeKind !== 'blocked') {
+      // A block stays listed even when the badge reports the direct exposure instead.
+      if (simpleFilter === 'blocked' && !group.hasBlocked) {
         return false;
       }
       if (!q) return true;
@@ -200,7 +293,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
         group.domains.some((d) => d.toLowerCase().includes(q))
       );
     });
-  }, [connections, filterText, simpleFilter, t, fakeIpCidr]);
+  }, [connections, filterText, simpleFilter, t, fakeIpCidr, rules, defaultAction]);
 
   const selectedConnection = useMemo(
     () => connections.find((c) => c.id === selectedConnId) || null,
@@ -446,17 +539,24 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                       <span className="text-sm font-bold text-tf-primary">
                         {friendly.displayName}
                       </span>
+                      {group.outcome && (
+                        <span
+                          className={`rounded px-2 py-0.5 text-xs font-bold ${OUTCOME_STYLES[group.outcome]}`}
+                        >
+                          {t(OUTCOME_LABEL_KEYS[group.outcome])}
+                        </span>
+                      )}
                       {friendly.technicalName && (
-                        <span className="rounded bg-tf-surface-alt px-1.5 py-0.5 font-mono text-[10px] text-tf-secondary">
+                        <span className="rounded bg-tf-surface-alt px-1.5 py-0.5 font-mono text-xs text-tf-secondary">
                           {friendly.technicalName}
                         </span>
                       )}
-                      <span className="rounded bg-tf-surface-alt px-2 py-0.5 text-[11px] font-medium text-tf-secondary">
+                      <span className="rounded bg-tf-surface-alt px-2 py-0.5 text-xs font-medium text-tf-secondary">
                         {t('connections.simple.count_connections', {
                           count: group.count
                         })}
                       </span>
-                      <span className="font-mono text-[11px] text-tf-cyan">
+                      <span className="font-mono text-xs text-tf-cyan">
                         {formatBytes(group.totalBytes)}
                       </span>
                     </div>
@@ -467,7 +567,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                       <ActivityWhy connection={failingByProcess.get(group.key)!} />
                     ) : null}
                     {unidentified && (
-                      <p className="text-[11px] text-tf-secondary">
+                      <p className="text-xs text-tf-secondary">
                         {t('programs.unidentified.explain')}{' '}
                         {!isLocalDestination(destinationOf(group.sampleConn)) &&
                           t('programs.unidentified.public_warning')}
@@ -488,70 +588,24 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                     </button>
                   )
                 ) : (
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    aria-pressed={group.routeKind === 'proxied'}
-                    onClick={() =>
-                      buildQuickProcessRule(group.sampleConn, 'proxy')
-                    }
-                    className={`flex items-center gap-1.5 rounded-tf-md px-3 py-1.5 text-xs font-semibold transition ${
-                      group.routeKind === 'proxied'
-                        ? 'bg-tf-accent text-tf-bg'
-                        : 'tf-surface-alt text-tf-primary hover:border-tf-accent'
-                    }`}
-                  >
-                    <Server className="h-3.5 w-3.5" />
-                    {t('connections.simple.route_proxy')}
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={group.routeKind === 'direct'}
-                    onClick={() =>
-                      buildQuickProcessRule(group.sampleConn, 'direct')
-                    }
-                    className={`flex items-center gap-1.5 rounded-tf-md px-3 py-1.5 text-xs font-semibold transition ${
-                      group.routeKind === 'direct'
-                        ? 'bg-tf-green text-tf-bg'
-                        : 'tf-surface-alt text-tf-green hover:border-tf-green'
-                    }`}
-                  >
-                    <CheckCircle className="h-3.5 w-3.5" />
-                    {t('connections.simple.route_direct')}
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={group.routeKind === 'blocked'}
-                    onClick={() =>
-                      buildQuickProcessRule(group.sampleConn, 'block')
-                    }
-                    className={`flex items-center gap-1.5 rounded-tf-md px-3 py-1.5 text-xs font-semibold transition ${
-                      group.routeKind === 'blocked'
-                        ? 'bg-tf-red text-tf-bg'
-                        : 'tf-surface-alt text-tf-primary hover:border-tf-red'
-                    }`}
-                  >
-                    <Ban className="h-3.5 w-3.5" />
-                    {t('connections.simple.route_blocked')}
-                  </button>
-                  </div>
+                <RouteChoice
+                  appName={friendly.displayName}
+                  state={resolveRouteChoice(
+                    [{ name: group.processName, path: group.sampleConn.processPath }],
+                    rules,
+                    defaultAction
+                  )}
+                  labels={{
+                    proxy: t('connections.simple.route_proxy'),
+                    direct: t('connections.simple.route_direct'),
+                    block: t('connections.simple.route_blocked')
+                  }}
+                  onChoose={(value) => buildQuickProcessRule(group.sampleConn, value)}
+                />
                 )}
                 </div>
               );
             })}
-          </div>
-        )}
-
-        {onSwitchToExpert && (
-          <div className="flex justify-center pt-2">
-            <button
-              type="button"
-              onClick={onSwitchToExpert}
-              className="tf-surface-alt flex items-center gap-2 px-4 py-2 text-xs font-medium text-tf-secondary hover:border-tf-cyan hover:text-tf-cyan"
-            >
-              <Terminal className="h-3.5 w-3.5" />
-              {t('connections.simple.switch_expert_cta')}
-            </button>
           </div>
         )}
       </div>
@@ -634,7 +688,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
         >
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-tf-border bg-tf-surface-alt text-[11px] uppercase tracking-wider text-tf-secondary">
+              <thead className="border-b border-tf-border bg-tf-surface-alt text-xs uppercase tracking-wider text-tf-secondary">
                 <tr>
                   <th className="px-4 py-3">
                     {t('connections.table.process.header')}
@@ -704,11 +758,11 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                             <div>
                               <div className="font-semibold text-tf-primary">
                                 {getExecutableLabel(conn.processName, conn.processPath, t)}{' '}
-                                <span className="font-mono text-[11px] text-tf-secondary">
+                                <span className="font-mono text-xs text-tf-secondary">
                                   ({conn.pid})
                                 </span>
                               </div>
-                              <div className="max-w-[180px] truncate text-[10px] text-tf-secondary">
+                              <div className="max-w-[180px] truncate text-xs text-tf-secondary">
                                 {!conn.processPath.startsWith(UI_CONFIG.PID_PATH_PREFIX) &&
                                   conn.processPath}
                               </div>
@@ -721,7 +775,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                           </div>
                           {conn.resolvedDomain &&
                             conn.resolvedDomain !== conn.targetHost && (
-                              <div className="text-[10px] text-tf-cyan">
+                              <div className="text-xs text-tf-cyan">
                                 Fake-IP → {conn.resolvedDomain}
                               </div>
                             )}
@@ -734,7 +788,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                         </td>
                         <td className="px-4 py-3">
                           <span
-                            className={`rounded-tf-sm px-2 py-0.5 font-mono text-[11px] font-semibold ${
+                            className={`rounded-tf-sm px-2 py-0.5 font-mono text-xs font-semibold ${
                               conn.status === 'blocked'
                                 ? 'bg-tf-red/20 text-tf-primary'
                                 : conn.routeLabel === 'DIRECT'
@@ -748,7 +802,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                         <td className="px-4 py-3 font-mono text-tf-secondary">
                           {conn.latencyMs > 0 ? `${conn.latencyMs} ms` : '-'}
                         </td>
-                        <td className="px-4 py-3 font-mono text-[11px]">
+                        <td className="px-4 py-3 font-mono text-xs">
                           <span className="text-tf-cyan">
                             ↓ {formatBytes(conn.rxBytes)}
                           </span>{' '}
@@ -759,7 +813,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                         </td>
                         <td className="px-4 py-3">
                           <span
-                            className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-bold ${
                               conn.status === 'active'
                                 ? 'bg-tf-green/20 text-tf-green'
                                 : conn.status === 'blocked'
@@ -788,7 +842,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                   <h3 className="text-sm font-bold text-tf-primary">
                     {t('connections.inspector.drawer.title')}
                   </h3>
-                  <p className="text-[11px] text-tf-secondary">
+                  <p className="text-xs text-tf-secondary">
                     {t('connections.inspector.drawer.subtitle')}
                   </p>
                 </div>
@@ -803,10 +857,10 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
               </div>
 
               <div className="space-y-2 text-xs">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-tf-accent">
+                <div className="text-xs font-bold uppercase tracking-wider text-tf-accent">
                   {t('connections.inspector.drawer.process_section')}
                 </div>
-                <div className="tf-surface-alt space-y-1 p-3 font-mono text-[11px]">
+                <div className="tf-surface-alt space-y-1 p-3 font-mono text-xs">
                   <div>
                     <span className="text-tf-secondary">
                       {t('connections.inspector.drawer.executable_label')}:{' '}
@@ -845,10 +899,10 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
               </div>
 
               <div className="space-y-2 text-xs">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-tf-accent">
+                <div className="text-xs font-bold uppercase tracking-wider text-tf-accent">
                   {t('connections.inspector.drawer.destination_section')}
                 </div>
-                <div className="tf-surface-alt space-y-1 p-3 font-mono text-[11px]">
+                <div className="tf-surface-alt space-y-1 p-3 font-mono text-xs">
                   <div>
                     <span className="text-tf-secondary">
                       {t('connections.inspector.drawer.remote_endpoint')}:{' '}
@@ -881,10 +935,10 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                   </div>
                   {selectedConnection.errorDetail && (
                     <div className="mt-2 rounded border border-tf-red/40 bg-tf-red/10 p-2 text-tf-primary break-words">
-                      <div className="text-[10px] font-bold uppercase">
+                      <div className="text-xs font-bold uppercase">
                         {t('connections.inspector.drawer.error_detail')}
                       </div>
-                      <div className="mt-0.5 text-[11px]">
+                      <div className="mt-0.5 text-xs">
                         {selectedConnection.errorDetail}
                       </div>
                     </div>
@@ -894,7 +948,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
 
               {/* 1-Click Quick Rule Creation */}
               <div className="space-y-2 pt-1">
-                <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-tf-accent">
+                <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-tf-accent">
                   <Shield className="h-3.5 w-3.5" />
                   <span>
                     {t('connections.inspector.drawer.quick_actions_title')}
@@ -906,7 +960,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                     selectedConnection.processPath
                   ) ? (
                     <>
-                      <p className="text-[11px] text-tf-secondary">
+                      <p className="text-xs text-tf-secondary">
                         {t('programs.unidentified.explain')}{' '}
                         {!isLocalDestination(destinationOf(selectedConnection)) &&
                           t('programs.unidentified.public_warning')}

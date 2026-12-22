@@ -17,7 +17,6 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  Ban,
   Code2,
   Gamepad2,
   Globe,
@@ -26,7 +25,9 @@ import {
   ShieldAlert
 } from 'lucide-react';
 import { SYSTEM_CONSTANTS } from '../config/constants';
-import type { RoutingRule } from '../types/routeward';
+import { resolveRouteChoice } from '../services/routeChoice';
+import type { RoutingRule, RuleAction } from '../types/routeward';
+import { RouteChoice } from './RouteChoice';
 
 const resolveVisualAppIcon = (iconName: string) => {
   switch (iconName) {
@@ -47,7 +48,7 @@ const resolveVisualAppIcon = (iconName: string) => {
 
 interface VisualAppCardsProps {
   rules: RoutingRule[];
-  hasEnabledProxy: boolean;
+  defaultAction: RuleAction;
   handleSetVisualAppAction: (
     appCard: (typeof SYSTEM_CONSTANTS.visualAppCatalog)[number],
     chosenAction: 'proxy' | 'direct' | 'block'
@@ -57,7 +58,7 @@ interface VisualAppCardsProps {
 /** Always-available app routing cards with one button per routing choice. */
 export const VisualAppCards: React.FC<VisualAppCardsProps> = ({
   rules,
-  hasEnabledProxy,
+  defaultAction,
   handleSetVisualAppAction
 }) => {
   const { t } = useTranslation();
@@ -73,22 +74,15 @@ export const VisualAppCards: React.FC<VisualAppCardsProps> = ({
         </p>
       </div>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
         {SYSTEM_CONSTANTS.visualAppCatalog.map((appCard) => {
           const Icon = resolveVisualAppIcon(appCard.icon);
-          const existingRule = rules.find(
-            (r) => r.id === `rule-visual-${appCard.id}`
+          const choice = resolveRouteChoice(
+            appCard.processPatterns,
+            rules,
+            defaultAction
           );
-          const activeAction: 'proxy' | 'direct' | 'block' | null =
-            existingRule?.enabled
-              ? existingRule.action.type === 'chain'
-                ? hasEnabledProxy
-                  ? 'proxy'
-                  : 'direct'
-                : existingRule.action.type === 'proxy' && !hasEnabledProxy
-                  ? 'direct'
-                  : existingRule.action.type
-              : null;
+          const appName = t(`${appCard.i18nKey}.name`);
 
           return (
             <div
@@ -100,59 +94,23 @@ export const VisualAppCards: React.FC<VisualAppCardsProps> = ({
                   <Icon className="h-5 w-5" />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <div className="text-xs font-bold text-tf-primary">
-                    {t(`${appCard.i18nKey}.name`)}
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-tf-secondary">
+                  <div className="text-xs font-bold text-tf-primary">{appName}</div>
+                  <div className="mt-0.5 text-xs text-tf-secondary">
                     {t(`${appCard.i18nKey}.desc`)}
                   </div>
-                  {activeAction === null && (
-                    <div className="mt-1 inline-block rounded bg-tf-bg px-1.5 py-0.5 text-[10px] font-medium text-tf-secondary">
-                      {t('rules.visual_apps.status_default')}
-                    </div>
-                  )}
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-1.5 pt-1">
-                <button
-                  type="button"
-                  aria-pressed={activeAction === 'proxy'}
-                  onClick={() => handleSetVisualAppAction(appCard, 'proxy')}
-                  className={`rounded px-2 py-2 text-[11px] font-bold transition ${
-                    activeAction === 'proxy'
-                      ? 'bg-tf-accent text-tf-bg'
-                      : 'bg-tf-bg text-tf-secondary hover:text-tf-primary'
-                  }`}
-                >
-                  {t('rules.visual_apps.action_proxy')}
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={activeAction === 'direct'}
-                  onClick={() => handleSetVisualAppAction(appCard, 'direct')}
-                  className={`rounded px-2 py-2 text-[11px] font-bold transition ${
-                    activeAction === 'direct'
-                      ? 'bg-tf-green text-tf-bg'
-                      : 'bg-tf-bg text-tf-secondary hover:text-tf-primary'
-                  }`}
-                >
-                  {t('rules.visual_apps.action_direct')}
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={activeAction === 'block'}
-                  onClick={() => handleSetVisualAppAction(appCard, 'block')}
-                  className={`flex items-center justify-center gap-1 rounded px-2 py-2 text-[11px] font-bold transition ${
-                    activeAction === 'block'
-                      ? 'bg-tf-red text-tf-bg'
-                      : 'bg-tf-bg text-tf-secondary hover:text-tf-primary'
-                  }`}
-                >
-                  <Ban className="h-3 w-3" />
-                  {t('rules.visual_apps.action_block')}
-                </button>
-              </div>
+              <RouteChoice
+                appName={appName}
+                state={choice}
+                labels={{
+                  proxy: t('rules.visual_apps.action_proxy'),
+                  direct: t('rules.visual_apps.action_direct'),
+                  block: t('rules.visual_apps.action_block')
+                }}
+                onChoose={(value) => handleSetVisualAppAction(appCard, value)}
+              />
             </div>
           );
         })}

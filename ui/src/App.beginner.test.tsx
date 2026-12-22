@@ -86,7 +86,7 @@ describe('App: beginner UX flows', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     renderApp();
     fireEvent.keyDown(window, { key: '2', altKey: true });
-    fireEvent.click(await screen.findByLabelText(i18n.t('rules.simple.pack_lan_title')));
+    fireEvent.click(await screen.findByLabelText(i18n.t('rules.simple.pack_ads_title')));
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent(i18n.t('app.toast.error.generic'));
     expect(alert).not.toHaveTextContent(/os error/i);

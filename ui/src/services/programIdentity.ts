@@ -17,6 +17,13 @@
 import { UI_CONFIG } from '../config/constants';
 import { FriendlyAppInfo, getFriendlyAppName, Translate } from './friendly';
 
+/** Descriptive labels of Windows components, translated; product names stay as they are. */
+const DESCRIPTIVE_PROGRAM_KEYS: Record<string, string> = {
+  'svchost.exe': 'programs.known.windows_system',
+  'compattelrunner.exe': 'programs.known.windows_telemetry',
+  diagtrack: 'programs.known.windows_diagnostics'
+};
+
 /** True when the daemon could not tell which program opened a connection. */
 export function isUnidentifiedProgram(
   processName: string,
@@ -37,7 +44,9 @@ export function getProgramName(
   t: Translate
 ): FriendlyAppInfo {
   if (!isUnidentifiedProgram(processName, processPath)) {
-    return getFriendlyAppName(processName);
+    const friendly = getFriendlyAppName(processName);
+    const key = DESCRIPTIVE_PROGRAM_KEYS[processName.trim().toLowerCase()];
+    return key ? { ...friendly, displayName: t(key) } : friendly;
   }
   const system =
     (processPath ?? '').toLowerCase() === UI_CONFIG.WINDOWS_SYSTEM_PROCESS_PATH;

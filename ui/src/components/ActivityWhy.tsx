@@ -45,7 +45,7 @@ export const ActivityWhy: React.FC<ActivityWhyProps> = ({ connection }) => {
         aria-expanded={open}
         aria-controls={panelId}
         onClick={() => setOpen((prev) => !prev)}
-        className="flex items-center gap-1.5 text-[11px] font-semibold text-tf-orange hover:underline"
+        className="flex items-center gap-1.5 text-xs font-semibold text-tf-orange hover:underline"
       >
         <HelpCircle className="h-3.5 w-3.5" />
         {t('troubleshoot.why.button')}
@@ -53,7 +53,7 @@ export const ActivityWhy: React.FC<ActivityWhyProps> = ({ connection }) => {
       {open && (
         <div
           id={panelId}
-          className="mt-1.5 space-y-1 rounded-tf-md border border-tf-orange/30 bg-tf-orange/10 p-2.5 text-[11px] text-tf-primary"
+          className="mt-1.5 space-y-1 rounded-tf-md border border-tf-orange/30 bg-tf-orange/10 p-2.5 text-xs text-tf-primary"
         >
           <p>{t(explanation.reasonKey)}</p>
           <p className="text-tf-secondary">

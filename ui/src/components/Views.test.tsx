@@ -428,7 +428,6 @@ describe('Core UI view components', () => {
         onUpdateSecurityPolicy={vi.fn()}
         onOpenWizard={vi.fn()}
         onNavigateRules={vi.fn()}
-        onSwitchToExpert={vi.fn()}
       />
     );
 
@@ -1029,7 +1028,6 @@ describe('Core UI view components', () => {
         onUpdateSecurityPolicy={vi.fn()}
         onOpenWizard={vi.fn()}
         onNavigateRules={vi.fn()}
-        onSwitchToExpert={vi.fn()}
       />
     );
 
@@ -1487,7 +1485,6 @@ describe('Core UI view components', () => {
         onUpdateSecurityPolicy={vi.fn()}
         onOpenWizard={vi.fn()}
         onNavigateRules={onNavigateRules}
-        onSwitchToExpert={vi.fn()}
       />
     );
 
@@ -1689,7 +1686,6 @@ describe('Core UI view components', () => {
         onUpdateSecurityPolicy={vi.fn()}
         onOpenWizard={vi.fn()}
         onNavigateRules={vi.fn()}
-        onSwitchToExpert={vi.fn()}
       />
     );
 

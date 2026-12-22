@@ -18,6 +18,11 @@ import React, { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FileCode2, Plus, Sparkles } from 'lucide-react';
 import { SYSTEM_CONSTANTS, UI_CONFIG } from '../config/constants';
+import {
+  getUserRules,
+  hasActiveLocalNetworkRule,
+  isBuiltinRule
+} from '../services/builtinRules';
 import { generateClientId } from '../services/ipc';
 import { isWindowsPlatform } from '../services/domain';
 import {
@@ -44,7 +49,11 @@ import { FoxyProxyImportModal } from './FoxyProxyImportModal';
 import { RulePresetGallery } from './RulePresetGallery';
 import { RuleEditorModal } from './RuleEditorModal';
 import { RuleSimulatorForm } from './RuleSimulatorForm';
-import { ExpertRulesTable, SimpleRulesList } from './RulesLists';
+import {
+  BuiltinRulesGroup,
+  ExpertRulesTable,
+  SimpleRulesList
+} from './RulesLists';
 import { DetectedAppsCard, ProtectionPacksCard } from './RulesSimplePanels';
 import { SiteRoutingTester } from './SiteRoutingTester';
 import { VisualAppCards } from './VisualAppCards';
@@ -53,6 +62,8 @@ interface RulesViewProps {
   rules: RoutingRule[];
   proxies: ProxyNode[];
   chains: ProxyChain[];
+  /** What applies to a program that no rule covers. */
+  defaultAction?: RuleAction;
   experienceMode: ExperienceMode;
   onEvaluateRule: (
     req: ConnectionRequest
@@ -75,6 +86,7 @@ export const RulesView: React.FC<RulesViewProps> = ({
   rules,
   proxies,
   chains,
+  defaultAction = { type: 'direct' },
   experienceMode,
   onEvaluateRule,
   onAddRule,
@@ -100,6 +112,8 @@ export const RulesView: React.FC<RulesViewProps> = ({
           c.proxyIds.some((pid) => enabledProxies.some((p) => p.id === pid))
       )
     : [];
+  const userRules = getUserRules(rules);
+  const builtinRules = rules.filter(isBuiltinRule);
   const primaryEnabledProxyId = enabledProxies[0]?.id || '';
 
   const {
@@ -338,24 +352,32 @@ export const RulesView: React.FC<RulesViewProps> = ({
         <RulePresetGallery handleApplyPreset={handleApplyPreset} />
       )}
 
+      {/* The user's own content comes first. */}
+      {experienceMode === 'simple' && userRules.length > 0 && (
+        <SimpleRulesList
+          rules={userRules}
+          allRules={rules}
+          armedDeleteRuleId={armedDeleteRuleId}
+          setArmedDeleteRuleId={setArmedDeleteRuleId}
+          onToggleRule={onToggleRule}
+          onAddRule={onAddRule}
+          onRemoveRule={onRemoveRule}
+          openEditRuleModal={openEditRuleModal}
+        />
+      )}
+
       {/* Visual App Routing Cards ("Mes Applications" - Always available, highlighted for beginners) */}
       <VisualAppCards
         rules={rules}
-        hasEnabledProxy={hasEnabledProxy}
+        defaultAction={defaultAction}
         handleSetVisualAppAction={handleSetVisualAppAction}
       />
 
-      {/* 1-Click Protection Packs & Detected PC Apps (Simple mode) */}
-      {experienceMode === 'simple' && (
+      {experienceMode === 'simple' ? (
         <>
-          <ProtectionPacksCard
-            formId={formId}
-            isPackActive={isPackActive}
-            handleToggleProtectionPack={handleToggleProtectionPack}
-          />
-
           <DetectedAppsCard
             rules={rules}
+            defaultAction={defaultAction}
             loadingApps={loadingApps}
             fetchSystemAppsList={fetchSystemAppsList}
             detectedAppsLoaded={detectedAppsLoaded}
@@ -364,26 +386,14 @@ export const RulesView: React.FC<RulesViewProps> = ({
             systemApps={systemApps}
             handleSetDetectedAppAction={handleSetDetectedAppAction}
           />
-        </>
-      )}
 
-      {/* Live Rule Simulator (Expert Mode) */}
-      {experienceMode === 'expert' && (
-        <RuleSimulatorForm
-          simProc={simProc}
-          setSimProc={setSimProc}
-          simHost={simHost}
-          setSimHost={setSimHost}
-          simPort={simPort}
-          setSimPort={setSimPort}
-          simResult={simResult}
-          handleRunSimulator={handleRunSimulator}
-        />
-      )}
+          <ProtectionPacksCard
+            formId={formId}
+            localRuleSupplied={hasActiveLocalNetworkRule(rules)}
+            isPackActive={isPackActive}
+            handleToggleProtectionPack={handleToggleProtectionPack}
+          />
 
-      {/* Simplified Custom Rules List (Simple) vs Full Priority Table (Expert) */}
-      {experienceMode === 'simple' ? (
-        <div className="space-y-4">
           {/* Plain-Language Site Routing Tester */}
           <SiteRoutingTester
             simpleSiteQuery={simpleSiteQuery}
@@ -392,26 +402,39 @@ export const RulesView: React.FC<RulesViewProps> = ({
             handleRunSimpleSiteCheck={handleRunSimpleSiteCheck}
           />
 
-          <SimpleRulesList
+          {builtinRules.length > 0 && (
+            <BuiltinRulesGroup
+              rules={builtinRules}
+              allRules={rules}
+              onAddRule={onAddRule}
+              onToggleRule={onToggleRule}
+              openEditRuleModal={openEditRuleModal}
+            />
+          )}
+        </>
+      ) : (
+        <>
+          {/* Live Rule Simulator (Expert Mode) */}
+          <RuleSimulatorForm
+            simProc={simProc}
+            setSimProc={setSimProc}
+            simHost={simHost}
+            setSimHost={setSimHost}
+            simPort={simPort}
+            setSimPort={setSimPort}
+            simResult={simResult}
+            handleRunSimulator={handleRunSimulator}
+          />
+          <ExpertRulesTable
             rules={rules}
             armedDeleteRuleId={armedDeleteRuleId}
             setArmedDeleteRuleId={setArmedDeleteRuleId}
             onToggleRule={onToggleRule}
-            onAddRule={onAddRule}
+            onReorderRule={onReorderRule}
             onRemoveRule={onRemoveRule}
             openEditRuleModal={openEditRuleModal}
           />
-        </div>
-      ) : (
-        <ExpertRulesTable
-          rules={rules}
-          armedDeleteRuleId={armedDeleteRuleId}
-          setArmedDeleteRuleId={setArmedDeleteRuleId}
-          onToggleRule={onToggleRule}
-          onReorderRule={onReorderRule}
-          onRemoveRule={onRemoveRule}
-          openEditRuleModal={openEditRuleModal}
-        />
+        </>
       )}
 
       {/* Add / Edit Rule Modal */}

@@ -42,18 +42,18 @@ export const RulePresetGallery: React.FC<RulePresetGalleryProps> = ({
           <div>
             <div className="flex items-center justify-between">
               <Sparkles className="h-4 w-4 text-tf-accent" />
-              <span className="rounded bg-tf-surface-alt px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-tf-primary">
+              <span className="rounded bg-tf-surface-alt px-2 py-0.5 font-mono text-xs font-bold uppercase text-tf-primary">
                 #{preset.priority} • {preset.suggestedActionType}
               </span>
             </div>
             <div className="mt-2 text-xs font-bold text-tf-primary">
               {t(`${preset.i18nKey}.name`)}
             </div>
-            <p className="mt-1 text-[11px] text-tf-secondary">
+            <p className="mt-1 text-xs text-tf-secondary">
               {t(`${preset.i18nKey}.desc`)}
             </p>
           </div>
-          <div className="mt-3 text-[11px] font-semibold text-tf-accent">
+          <div className="mt-3 text-xs font-semibold text-tf-accent">
             + {t('rules.header.add_button')}
           </div>
         </button>

@@ -32,7 +32,6 @@ import {
   Shield,
   ShieldAlert,
   ShieldCheck,
-  Terminal,
   X
 } from 'lucide-react';
 import { formatBytes, formatRelativeAge } from '../services/format';
@@ -42,6 +41,7 @@ import {
   protectionHealthTexts,
   protectionHealthParams
 } from '../services/protectionHealth';
+import { getUserRules } from '../services/builtinRules';
 import { isUseCaseApplied } from '../services/protectionPresets';
 import { usePauseCountdown } from '../services/usePauseCountdown';
 import {
@@ -54,7 +54,6 @@ import {
   TelemetrySnapshot
 } from '../types/routeward';
 import { DashboardUseCaseId } from './DashboardView';
-import { BlockedShortcut } from './BlockedShortcut';
 import { canStartDaemonFromUi } from '../services/platform';
 
 interface SimpleDashboardViewProps {
@@ -83,12 +82,10 @@ interface SimpleDashboardViewProps {
   onPasteFromClipboard?: () => Promise<void> | void;
   onNavigateProxy?: () => void;
   onUpdateSecurityPolicy: (partial: Partial<SecurityPolicyConfig>) => void;
-  onOpenWizard: () => void;
   onOpenTroubleshoot?: () => void;
   /** Opens the Blocked tab of Activity; the shortcut shows only when something was blocked. */
   onOpenBlocked?: () => void;
   onNavigateRules: () => void;
-  onSwitchToExpert: () => void;
 }
 
 export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
@@ -111,11 +108,9 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
   onPasteFromClipboard,
   onNavigateProxy,
   onUpdateSecurityPolicy,
-  onOpenWizard,
   onOpenTroubleshoot,
   onOpenBlocked,
-  onNavigateRules,
-  onSwitchToExpert
+  onNavigateRules
 }) => {
   const { t, i18n } = useTranslation();
   const [testingPrimaryProxy, setTestingPrimaryProxy] = useState(false);
@@ -262,12 +257,16 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
 
   const stepServiceReady = diagnostics.daemonConnected;
   const stepProtectionReady = isFiltering;
-  const stepConfigReady = rules.length > 0 || Boolean(primaryProxy);
+  const userRules = getUserRules(rules);
+  // A proxy no app goes through is not a finished setup: the status asks to choose apps.
+  const proxyUnused = health.state === 'active_proxy_unused';
+  const stepConfigReady =
+    !proxyUnused && (userRules.length > 0 || Boolean(primaryProxy));
   // While checking, the protection step is neither done nor something to click.
   const showReadinessChecklist =
     !checkingInterception &&
     !(stepServiceReady && stepProtectionReady && stepConfigReady);
-  const protectedRuleCount = rules.filter(
+  const protectedRuleCount = userRules.filter(
     (r) =>
       r.enabled &&
       (r.action.type === 'proxy' ||
@@ -279,8 +278,6 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
   return (
     <div className="space-y-6">
       {/* Focused Hero Protection Banner (1 primary CTA + optional temporary pause) */}
-      <BlockedShortcut blockedCount={telemetry.blockedCount} onOpen={onOpenBlocked} />
-
       <div
         className={`tf-card space-y-4 border-l-4 p-5 ${toneBorder}`}
       >
@@ -297,18 +294,13 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
             </div>
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-sm font-bold text-tf-primary">
+                <h2 className="text-base font-bold text-tf-primary">
                   <span role="status">{t(healthTexts.title, healthParams)}</span>
                 </h2>
-                <span
-                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${toneBadge}`}
-                >
-                  {t(healthTexts.badge)}
-                </span>
                 {health.state === 'paused' &&
                   pauseRemainingSec !== null &&
                   pauseRemainingSec > 0 && (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-tf-orange/20 px-2 py-0.5 font-mono text-[10px] font-bold text-tf-orange">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-tf-orange/20 px-2 py-0.5 font-mono text-xs font-bold text-tf-orange">
                       <Clock className="h-3 w-3" />
                       {t('dashboard.simple.auto_resume_in', {
                         remaining: `${Math.floor(pauseRemainingSec / 60)}:${String(
@@ -402,7 +394,7 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
                       onClick={() => {
                         void onTemporaryPause(15);
                       }}
-                      className="tf-surface-alt flex items-center gap-1 px-2.5 py-2 text-[11px] font-semibold text-tf-secondary hover:border-tf-orange hover:text-tf-orange"
+                      className="tf-surface-alt flex items-center gap-1 px-2.5 py-2 text-xs font-semibold text-tf-secondary hover:border-tf-orange hover:text-tf-orange"
                     >
                       <Clock className="h-3 w-3" />
                       {t('dashboard.simple.pause_15m')}
@@ -412,7 +404,7 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
                       onClick={() => {
                         void onTemporaryPause(60);
                       }}
-                      className="tf-surface-alt flex items-center gap-1 px-2.5 py-2 text-[11px] font-semibold text-tf-secondary hover:border-tf-orange hover:text-tf-orange"
+                      className="tf-surface-alt flex items-center gap-1 px-2.5 py-2 text-xs font-semibold text-tf-secondary hover:border-tf-orange hover:text-tf-orange"
                     >
                       <Clock className="h-3 w-3" />
                       {t('dashboard.simple.pause_60m')}
@@ -473,7 +465,7 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
                       blockEncryptedDnsBypass: true
                     })
                   }
-                  className="tf-btn-accent px-3 py-1 text-[11px] font-bold"
+                  className="tf-btn-accent px-3 py-1 text-xs font-bold"
                 >
                   {t('dashboard.simple.verify_fix_all')}
                 </button>
@@ -499,7 +491,7 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
 
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             <div className="tf-surface-alt p-3 text-xs">
-              <div className="text-[11px] text-tf-secondary">
+              <div className="text-xs text-tf-secondary">
                 {t('dashboard.simple.verify_ip_label')}
               </div>
               {(() => {
@@ -549,7 +541,7 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
                       verifiedDirectIp &&
                       effectiveExitIp &&
                       !sameAsDirect && (
-                        <div className="mt-1 font-mono text-[10px] text-tf-secondary">
+                        <div className="mt-1 font-mono text-xs text-tf-secondary">
                           {t('dashboard.simple.verify_before_after', {
                             directIp: verifiedDirectIp,
                             exitIp: effectiveExitIp
@@ -561,7 +553,7 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
               })()}
             </div>
             <div className="tf-surface-alt p-3 text-xs">
-              <div className="text-[11px] text-tf-secondary">
+              <div className="text-xs text-tf-secondary">
                 {t('dashboard.simple.verify_dns_label')}
               </div>
               <div
@@ -577,7 +569,7 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
               </div>
             </div>
             <div className="tf-surface-alt p-3 text-xs">
-              <div className="text-[11px] text-tf-secondary">
+              <div className="text-xs text-tf-secondary">
                 {t('dashboard.simple.verify_killswitch_label')}
               </div>
               <div
@@ -633,7 +625,8 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
               {
                 done: stepConfigReady,
                 label: t('dashboard.simple.checklist_step_rules'),
-                onClick: !stepConfigReady ? onNavigateRules : undefined
+                // When the proxy is unused the status above already leads to the apps.
+                onClick: !stepConfigReady && !proxyUnused ? onNavigateRules : undefined
               }
             ].map((item, idx) =>
               item.onClick ? (
@@ -679,7 +672,7 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
             <Server className="h-5 w-5" />
           </div>
           <div>
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-tf-secondary">
+            <div className="text-xs font-semibold uppercase tracking-wider text-tf-secondary">
               {t('dashboard.simple.proxy_summary_label')}
             </div>
             {primaryProxy ? (
@@ -687,19 +680,19 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
                 <span className="text-sm font-bold text-tf-primary">
                   {primaryProxy.name}
                 </span>
-                <span className="rounded-tf-sm bg-tf-surface-alt px-2 py-0.5 font-mono text-[11px] text-tf-cyan">
+                <span className="rounded-tf-sm bg-tf-surface-alt px-2 py-0.5 font-mono text-xs text-tf-cyan">
                   {primaryProxy.protocol.toUpperCase()} - {primaryProxy.host}:
                   {primaryProxy.port}
                 </span>
                 {testFailed ||
                 (health.proxyCheck === null && lastProxyTestStatus === 'failed') ||
                 health.proxyCheck === 'fresh_down' ? (
-                  <span className="rounded-tf-sm bg-tf-red/15 px-2 py-0.5 text-[11px] font-bold text-tf-primary">
+                  <span className="rounded-tf-sm bg-tf-red/15 px-2 py-0.5 text-xs font-bold text-tf-primary">
                     {t('dashboard.simple.proxy_status_failed')}
                   </span>
                 ) : health.proxyCheck === 'stale_ok' &&
                   health.proxyCheckedAtEpochMs !== null ? (
-                  <span className="rounded-tf-sm bg-tf-surface-alt px-2 py-0.5 text-[11px] text-tf-secondary">
+                  <span className="rounded-tf-sm bg-tf-surface-alt px-2 py-0.5 text-xs text-tf-secondary">
                     {t('dashboard.simple.proxy_status_last_ok', {
                       age: formatRelativeAge(
                         health.proxyCheckedAtEpochMs,
@@ -710,13 +703,13 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
                   </span>
                 ) : health.proxyCheck === 'fresh_ok' ||
                   (health.proxyCheck === null && primaryProxy.lastLatencyMs !== null) ? (
-                  <span className="rounded-tf-sm bg-tf-green/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-tf-green">
+                  <span className="rounded-tf-sm bg-tf-green/15 px-2 py-0.5 font-mono text-xs font-semibold text-tf-green">
                     {t('dashboard.simple.proxy_status_ok')}
                     {primaryProxy.lastLatencyMs !== null &&
                       ` (${primaryProxy.lastLatencyMs} ms)`}
                   </span>
                 ) : (
-                  <span className="rounded-tf-sm bg-tf-surface-alt px-2 py-0.5 text-[11px] text-tf-secondary">
+                  <span className="rounded-tf-sm bg-tf-surface-alt px-2 py-0.5 text-xs text-tf-secondary">
                     {health.proxyCheck === null
                       ? t('dashboard.simple.proxy_status_untested')
                       : t('dashboard.simple.proxy_status_not_recent')}
@@ -742,7 +735,7 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {primaryProxy && onTestPrimaryProxy && (
+          {primaryProxy && onTestPrimaryProxy && !needsProxyTest && (
             <button
               type="button"
               disabled={testingPrimaryProxy}
@@ -799,14 +792,25 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
         </div>
 
         <div className="tf-card p-4">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold uppercase tracking-wider text-tf-secondary">
               {t('dashboard.simple.metric_leaks_blocked')}
             </span>
-            <ShieldAlert className="h-4 w-4 text-tf-green" />
+            <ShieldAlert className="h-4 w-4 shrink-0 text-tf-secondary" />
           </div>
-          <div className="mt-2 text-2xl font-bold text-tf-green">
-            {telemetry.blockedCount}
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-2xl font-bold text-tf-primary">
+              {telemetry.blockedCount}
+            </span>
+            {telemetry.blockedCount > 0 && onOpenBlocked && (
+              <button
+                type="button"
+                onClick={onOpenBlocked}
+                className="tf-surface-alt px-3 py-1.5 text-xs font-semibold text-tf-primary hover:border-tf-accent"
+              >
+                {t('blocked.home.cta')}
+              </button>
+            )}
           </div>
         </div>
 
@@ -831,7 +835,7 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
         <p className="mt-0.5 text-xs text-tf-secondary">
           {t('dashboard.simple.use_cases_subtitle')}
         </p>
-        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
           {(
             [
               {
@@ -888,7 +892,7 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
                 <div className="flex w-full items-center justify-between gap-2">
                   <CardIcon className={`h-5 w-5 ${card.color}`} />
                   {isApplied && !isApplying && (
-                    <span className="rounded-full bg-tf-green/20 px-2 py-0.5 text-[10px] font-bold text-tf-green">
+                    <span className="rounded-full bg-tf-green/20 px-2 py-0.5 text-xs font-bold text-tf-green">
                       {t('dashboard.simple.use_case_applied_badge')}
                     </span>
                   )}
@@ -896,31 +900,13 @@ export const SimpleDashboardView: React.FC<SimpleDashboardViewProps> = ({
                 <div className="text-xs font-bold text-tf-primary">
                   {card.title}
                 </div>
-                <p className="text-[11px] leading-relaxed text-tf-secondary">
+                <p className="text-xs leading-relaxed text-tf-secondary">
                   {card.desc}
                 </p>
               </button>
             );
           })}
         </div>
-      </div>
-
-      <div className="flex flex-wrap items-center justify-center gap-3">
-        <button
-          type="button"
-          onClick={onOpenWizard}
-          className="tf-surface-alt flex items-center gap-2 px-4 py-2 text-xs font-medium text-tf-primary hover:border-tf-accent"
-        >
-          {t('dashboard.health_banner.quick_wizard_cta')}
-        </button>
-        <button
-          type="button"
-          onClick={onSwitchToExpert}
-          className="tf-surface-alt flex items-center gap-2 px-4 py-2 text-xs font-medium text-tf-secondary hover:border-tf-cyan hover:text-tf-cyan"
-        >
-          <Terminal className="h-3.5 w-3.5" />
-          {t('dashboard.health_banner.switch_expert_cta')}
-        </button>
       </div>
     </div>
   );

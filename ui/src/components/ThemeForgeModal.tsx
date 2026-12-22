@@ -201,7 +201,7 @@ export const ThemeForgeModal: React.FC<ThemeForgeModalProps> = ({ onClose }) => 
                           )}
                         </div>
                         <span
-                          className="mt-0.5 text-[11px]"
+                          className="mt-0.5 text-xs"
                           style={{ color: pal.colors.Comment }}
                         >
                           {pal.colors.Background}
@@ -236,7 +236,7 @@ export const ThemeForgeModal: React.FC<ThemeForgeModalProps> = ({ onClose }) => 
               <span className="text-xs font-semibold uppercase tracking-wider text-tf-secondary">
                 {t('themeforge.modal.preview_label')} - {activePalette.displayName}
               </span>
-              <span className="text-[11px] text-tf-secondary">
+              <span className="text-xs text-tf-secondary">
                 {activePalette.attribution}
               </span>
             </div>
@@ -261,10 +261,10 @@ export const ThemeForgeModal: React.FC<ThemeForgeModalProps> = ({ onClose }) => 
                     className="h-5 w-full rounded-tf-xs border border-tf-border"
                     style={{ backgroundColor: effectiveColors[slot] }}
                   />
-                  <span className="mt-1 text-[10px] font-semibold text-tf-primary">
+                  <span className="mt-1 text-xs font-semibold text-tf-primary">
                     {slot}
                   </span>
-                  <span className="font-mono text-[10px] text-tf-secondary">
+                  <span className="font-mono text-xs text-tf-secondary">
                     {effectiveColors[slot]}
                   </span>
                 </div>

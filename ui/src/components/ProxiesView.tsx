@@ -622,7 +622,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
                 >
                   <div>
                     <div className="font-bold text-tf-primary">{cand.name}</div>
-                    <div className="font-mono text-[11px] text-tf-cyan">
+                    <div className="font-mono text-xs text-tf-cyan">
                       {cand.protocol.toUpperCase()} - {cand.host}:{cand.port}
                     </div>
                   </div>
@@ -647,7 +647,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
                 <div className="flex items-center gap-2 text-xs font-bold text-tf-primary">
                   <span>{t('proxies.simple.failover_title')}</span>
                   <span
-                    className={`rounded-tf-sm px-2 py-0.5 text-[10px] font-bold ${
+                    className={`rounded-tf-sm px-2 py-0.5 text-xs font-bold ${
                       simpleFailoverEnabled
                         ? 'bg-tf-green/20 text-tf-green'
                         : 'bg-tf-surface-alt text-tf-secondary'
@@ -658,7 +658,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
                       : t('proxies.simple.failover_disabled')}
                   </span>
                 </div>
-                <p className="mt-0.5 text-[11px] text-tf-secondary">
+                <p className="mt-0.5 text-xs text-tf-secondary">
                   {t('proxies.simple.failover_desc')}
                 </p>
               </div>
@@ -695,18 +695,18 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
                       {proxy.name}
                     </span>
                     {primaryProxyId === proxy.id && (
-                      <span className="rounded bg-tf-green/20 px-2 py-0.5 text-[10px] font-bold text-tf-green">
+                      <span className="rounded bg-tf-green/20 px-2 py-0.5 text-xs font-bold text-tf-green">
                         {t('proxies.simple.active_badge')}
                       </span>
                     )}
                     {!proxy.enabled && (
-                      <span className="rounded bg-tf-surface-alt px-2 py-0.5 text-[10px] font-bold text-tf-secondary">
+                      <span className="rounded bg-tf-surface-alt px-2 py-0.5 text-xs font-bold text-tf-secondary">
                         {t('proxies.simple.disabled_badge')}
                       </span>
                     )}
                   </div>
                   {experienceMode === 'expert' && (
-                    <span className="rounded bg-tf-surface-alt px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-tf-primary">
+                    <span className="rounded bg-tf-surface-alt px-2 py-0.5 font-mono text-xs font-bold uppercase text-tf-primary">
                       {proxy.protocol}
                     </span>
                   )}
@@ -716,7 +716,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
                   {proxy.host}:{proxy.port}
                 </div>
 
-                <div className="mt-3 flex flex-wrap gap-1.5 text-[10px]">
+                <div className="mt-3 flex flex-wrap gap-1.5 text-xs">
                   {experienceMode === 'expert' && (
                     <span
                       className={`rounded px-2 py-0.5 font-semibold ${
@@ -794,7 +794,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
                 </div>
 
                 {proxy.exitIp && (
-                  <div className="mt-2 font-mono text-[11px] text-tf-secondary">
+                  <div className="mt-2 font-mono text-xs text-tf-secondary">
                     {t('proxies.card.badge.exit_ip')}:{' '}
                     <span className="text-tf-primary">{proxy.exitIp}</span>
                   </div>
@@ -823,7 +823,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
                         onClick={() => {
                           void onSetPrimaryProxy(proxy.id);
                         }}
-                        className="flex items-center gap-1 rounded bg-tf-cyan/15 px-2 py-1 text-[11px] font-semibold text-tf-cyan transition hover:bg-tf-cyan/25"
+                        className="flex items-center gap-1 rounded bg-tf-cyan/15 px-2 py-1 text-xs font-semibold text-tf-cyan transition hover:bg-tf-cyan/25"
                       >
                         <Star className="h-3 w-3" />
                         <span>{t('proxies.simple.set_primary')}</span>
@@ -835,7 +835,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
                     onClick={() =>
                       onAddProxy({ ...proxy, enabled: !proxy.enabled })
                     }
-                    className={`flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition ${
+                    className={`flex items-center gap-1 rounded px-2 py-1 text-xs font-semibold transition ${
                       proxy.enabled
                         ? 'bg-tf-green/15 text-tf-green hover:bg-tf-green/25'
                         : 'bg-tf-surface-alt text-tf-secondary hover:text-tf-primary'
@@ -944,13 +944,13 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
                       <span className="font-bold text-tf-primary">
                         {chain.name}
                       </span>
-                      <div className="text-[11px] text-tf-secondary">
+                      <div className="text-xs text-tf-secondary">
                         {t(`proxies.strategy.mode.${strat}`)}
                       </div>
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
-                    <span className="rounded bg-tf-pink/20 px-2 py-0.5 text-[10px] font-bold text-tf-primary">
+                    <span className="rounded bg-tf-pink/20 px-2 py-0.5 text-xs font-bold text-tf-primary">
                       {t('proxies.section.chains.hops', {
                         count: chain.proxyIds.length
                       })}
@@ -1069,7 +1069,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
               <div className="rounded-tf-md border border-tf-border bg-tf-surface-alt p-3">
                 <label
                   htmlFor={`${formId}-quick-uri`}
-                  className="block text-[11px] font-semibold text-tf-cyan"
+                  className="block text-xs font-semibold text-tf-cyan"
                 >
                   {t('proxies.modal.add_proxy.quick_paste_label')}
                 </label>
@@ -1099,12 +1099,12 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
                   className="tf-input mt-1 w-full px-2.5 py-1.5 font-mono text-xs"
                 />
                 {quickPasteInvalid && (
-                  <p role="alert" className="mt-1 text-[11px] font-semibold text-tf-red">
+                  <p role="alert" className="mt-1 text-xs font-semibold text-tf-red">
                     {t('proxies.modal.add_proxy.quick_paste_invalid')}
                   </p>
                 )}
                 {quickPasteApplied && (
-                  <p className="mt-1 text-[11px] font-semibold text-tf-green">
+                  <p className="mt-1 text-xs font-semibold text-tf-green">
                     {t('proxies.modal.add_proxy.quick_paste_applied')}
                   </p>
                 )}
@@ -1200,7 +1200,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
                     {t('proxies.modal.add_proxy.password_label')}
                   </label>
                   {existingHasPassword && (
-                    <span className="flex items-center gap-1 text-[10px] font-bold text-tf-accent">
+                    <span className="flex items-center gap-1 text-xs font-bold text-tf-accent">
                       <KeyRound className="h-2.5 w-2.5" />
                       {t('proxies.card.badge.password_set')}
                     </span>
@@ -1251,7 +1251,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
                   <p
                     id={`${formId}-password-hint`}
                     role={passwordReentryError ? 'alert' : undefined}
-                    className="mt-1 text-[11px] font-semibold text-tf-orange"
+                    className="mt-1 text-xs font-semibold text-tf-orange"
                   >
                     {t('proxies.modal.add_proxy.password_reenter_hint')}
                   </p>
@@ -1263,7 +1263,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
                       setReplacingPassword((prev) => !prev);
                       setPassword('');
                     }}
-                    className="mt-1 text-[11px] font-semibold text-tf-accent hover:underline"
+                    className="mt-1 text-xs font-semibold text-tf-accent hover:underline"
                   >
                     {replacingPassword
                       ? t('proxies.modal.add_proxy.cancel_replace_password')
@@ -1274,7 +1274,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
             </div>
             {experienceMode === 'expert' &&
               (protocol === 'http' || protocol === 'https') && (
-              <p className="text-[11px] text-tf-secondary">
+              <p className="text-xs text-tf-secondary">
                 {t('proxies.modal.add_proxy.sspi_hint')}
               </p>
             )}
@@ -1311,7 +1311,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
                   </label>
                 </div>
                 {(tls || protocol === 'https') && (
-                  <label className="flex items-center gap-2 text-[11px] text-tf-orange">
+                  <label className="flex items-center gap-2 text-xs text-tf-orange">
                     <input name="proxy-tls-skip-verify"
                       type="checkbox"
                       checked={tlsSkipVerify}
