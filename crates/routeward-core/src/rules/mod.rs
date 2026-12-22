@@ -31,6 +31,9 @@ use std::sync::OnceLock;
 pub(crate) const DEFAULT_FALLBACK_RULE_ID: &str = "default-policy";
 pub(crate) const DEFAULT_FALLBACK_RULE_NAME: &str = "Default Profile Policy";
 const REGEX_PREFIX: &str = "regex:";
+/// Two unrelated names under reserved TLDs: a domain pattern matching both names no destination
+/// in particular.
+const CATCH_ALL_PROBES: [&str; 2] = ["a.invalid", "zz-0.test"];
 /// Maximum number of compiled patterns kept per cache (user regexes and wildcard-derived
 /// regexes are cached separately). When full, the oldest entry is evicted (FIFO).
 const MAX_CACHED_REGEX_PATTERNS: usize = 2048;
@@ -93,6 +96,22 @@ pub struct RuleEvaluationResult {
     pub resolved_from_fake_ip: bool,
 }
 
+/// Where the domain of a request comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DomainTrust {
+    /// The Fake-IP map, or a hostname given explicitly by the client (SOCKS5, "what if" preview).
+    Verified,
+    /// Read from the TLS SNI or the HTTP `Host` header: the client chooses it freely.
+    Inspected,
+}
+
+/// What the rules can know about the destination of a request.
+struct Destination {
+    domain: Option<String>,
+    from_fake_ip: bool,
+    ip: Option<IpAddr>,
+}
+
 pub struct RuleEngine;
 
 impl RuleEngine {
@@ -128,55 +147,17 @@ impl RuleEngine {
         fake_ip_engine: Option<&FakeIpEngine>,
         now: DateTime<Utc>,
     ) -> RuleEvaluationResult {
-        let mut effective_domain: Option<String> = None;
-        let mut resolved_from_fake_ip = false;
+        let destination = Self::destination(request, fake_ip_engine);
+        let ordered = Self::ordered(rules);
 
-        let parsed_target_ip: Option<IpAddr> = request
-            .target_ip
-            .as_deref()
-            .and_then(|s| IpAddr::from_str(s).ok())
-            .or_else(|| IpAddr::from_str(&request.target_host).ok());
-
-        if let Some(IpAddr::V4(v4)) = parsed_target_ip {
-            if let Some(dns) = fake_ip_engine {
-                if let Some(domain) = dns.resolve_fake_ip(&v4) {
-                    effective_domain = Some(domain);
-                    resolved_from_fake_ip = true;
-                }
-            }
-        }
-
-        if effective_domain.is_none() && IpAddr::from_str(&request.target_host).is_err() {
-            effective_domain = Some(request.target_host.to_lowercase());
-        }
-
-        // Rules are normally stored already ordered (see `sort_rules`); only fall back to a
-        // per-call stable sort when the caller passes an unordered slice.
-        let ordered: Cow<'_, [RoutingRule]> = if Self::is_priority_ordered(rules) {
-            Cow::Borrowed(rules)
-        } else {
-            let mut copy = rules.to_vec();
-            Self::sort_rules(&mut copy);
-            Cow::Owned(copy)
-        };
-
-        for rule in ordered
-            .iter()
-            .filter(|r| r.enabled && !Self::is_expired(r, now))
-        {
+        for rule in Self::active(&ordered, now) {
             if Self::matches_rule(
                 rule,
                 request,
-                effective_domain.as_deref(),
-                parsed_target_ip.as_ref(),
+                destination.domain.as_deref(),
+                destination.ip.as_ref(),
             ) {
-                return RuleEvaluationResult {
-                    matched_rule_id: rule.id.clone(),
-                    matched_rule_name: rule.name.clone(),
-                    action: rule.action.clone(),
-                    effective_domain,
-                    resolved_from_fake_ip,
-                };
+                return Self::verdict_of(rule, destination);
             }
         }
 
@@ -184,9 +165,156 @@ impl RuleEngine {
             matched_rule_id: DEFAULT_FALLBACK_RULE_ID.to_string(),
             matched_rule_name: DEFAULT_FALLBACK_RULE_NAME.to_string(),
             action: default_action.clone(),
-            effective_domain,
-            resolved_from_fake_ip,
+            effective_domain: destination.domain,
+            resolved_from_fake_ip: destination.from_fake_ip,
         }
+    }
+
+    /// Evaluates a request whose program cannot be identified: same order as
+    /// [`Self::evaluate_at`], but only a match that is safe without knowing the program is
+    /// accepted, and the default action never applies. `None` leaves the decision to the
+    /// unknown-process policy.
+    ///
+    /// - A rule with process criteria is accepted only when it blocks.
+    /// - A rule without process criteria is accepted when it blocks or proxies, and when it is
+    ///   `Direct` only if it names the destination: a non `/0` address range holding the real
+    ///   destination, or a domain pattern (not a pure wildcard) matching a verified domain.
+    pub fn evaluate_unattributed_at(
+        request: &ConnectionRequest,
+        rules: &[RoutingRule],
+        fake_ip_engine: Option<&FakeIpEngine>,
+        domain_trust: DomainTrust,
+        now: DateTime<Utc>,
+    ) -> Option<RuleEvaluationResult> {
+        let destination = Self::destination(request, fake_ip_engine);
+        let ordered = Self::ordered(rules);
+        let verified_domain = (destination.from_fake_ip || domain_trust == DomainTrust::Verified)
+            .then(|| destination.domain.as_deref().map(Self::normalize_domain))
+            .flatten();
+        // A Fake-IP address says nothing about where the traffic really goes.
+        let real_ip = destination.ip.filter(|ip| match ip {
+            IpAddr::V4(v4) => !fake_ip_engine.is_some_and(|dns| dns.is_in_fake_subnet(v4)),
+            IpAddr::V6(_) => true,
+        });
+
+        let accepted = Self::active(&ordered, now).find(|rule| {
+            if !Self::matches_rule(
+                rule,
+                request,
+                destination.domain.as_deref(),
+                destination.ip.as_ref(),
+            ) {
+                return false;
+            }
+            if rule.process_patterns.iter().any(|p| !p.trim().is_empty()) {
+                return rule.action == RuleAction::Block;
+            }
+            rule.action != RuleAction::Direct
+                || Self::names_destination(rule, verified_domain.as_deref(), real_ip.as_ref())
+        })?;
+        Some(Self::verdict_of(accepted, destination))
+    }
+
+    /// The domain `request` is bound for and whether the Fake-IP map supplied it.
+    pub(crate) fn destination_domain(
+        request: &ConnectionRequest,
+        fake_ip_engine: Option<&FakeIpEngine>,
+    ) -> (Option<String>, bool) {
+        let destination = Self::destination(request, fake_ip_engine);
+        (destination.domain, destination.from_fake_ip)
+    }
+
+    fn destination(
+        request: &ConnectionRequest,
+        fake_ip_engine: Option<&FakeIpEngine>,
+    ) -> Destination {
+        let mut domain: Option<String> = None;
+        let mut from_fake_ip = false;
+
+        let ip: Option<IpAddr> = request
+            .target_ip
+            .as_deref()
+            .and_then(|s| IpAddr::from_str(s).ok())
+            .or_else(|| IpAddr::from_str(&request.target_host).ok());
+
+        if let Some(IpAddr::V4(v4)) = ip {
+            if let Some(dns) = fake_ip_engine {
+                if let Some(mapped) = dns.resolve_fake_ip(&v4) {
+                    domain = Some(mapped);
+                    from_fake_ip = true;
+                }
+            }
+        }
+
+        if domain.is_none() && IpAddr::from_str(&request.target_host).is_err() {
+            domain = Some(request.target_host.to_lowercase());
+        }
+
+        Destination {
+            domain,
+            from_fake_ip,
+            ip,
+        }
+    }
+
+    /// Rules are normally stored already ordered (see `sort_rules`); only fall back to a per-call
+    /// stable sort when the caller passes an unordered slice.
+    fn ordered(rules: &[RoutingRule]) -> Cow<'_, [RoutingRule]> {
+        if Self::is_priority_ordered(rules) {
+            Cow::Borrowed(rules)
+        } else {
+            let mut copy = rules.to_vec();
+            Self::sort_rules(&mut copy);
+            Cow::Owned(copy)
+        }
+    }
+
+    /// Rules that take part in an evaluation made at `now`.
+    fn active(rules: &[RoutingRule], now: DateTime<Utc>) -> impl Iterator<Item = &RoutingRule> {
+        rules
+            .iter()
+            .filter(move |r| r.enabled && !Self::is_expired(r, now))
+    }
+
+    fn verdict_of(rule: &RoutingRule, destination: Destination) -> RuleEvaluationResult {
+        RuleEvaluationResult {
+            matched_rule_id: rule.id.clone(),
+            matched_rule_name: rule.name.clone(),
+            action: rule.action.clone(),
+            effective_domain: destination.domain,
+            resolved_from_fake_ip: destination.from_fake_ip,
+        }
+    }
+
+    fn normalize_domain(domain: &str) -> String {
+        domain.trim_end_matches('.').to_lowercase()
+    }
+
+    /// True when a positive criterion of `rule` singles out this destination.
+    fn names_destination(
+        rule: &RoutingRule,
+        verified_domain: Option<&str>,
+        real_ip: Option<&IpAddr>,
+    ) -> bool {
+        let by_ip = real_ip.is_some_and(|ip| {
+            Self::matches_any_positive(&rule.ip_cidrs, |pat| {
+                let whole_family =
+                    IpNet::from_str(pat.trim()).is_ok_and(|net| net.prefix_len() == 0);
+                !whole_family && Self::ip_match(pat, ip)
+            })
+        });
+        by_ip
+            || verified_domain.is_some_and(|domain| {
+                Self::matches_any_positive(&rule.domain_patterns, |pat| {
+                    !Self::is_catch_all(pat) && Self::domain_match(pat, domain)
+                })
+            })
+    }
+
+    fn is_catch_all(pattern: &str) -> bool {
+        CATCH_ALL_PROBES
+            .iter()
+            .all(|probe| Self::domain_match(pattern, probe))
     }
 
     /// Sorts rules by priority (stable: equal priorities keep their declared order).
@@ -243,7 +371,7 @@ impl RuleEngine {
         let has_ip_criteria = rule.ip_cidrs.iter().any(|p| !p.trim().is_empty());
 
         if has_domain_criteria || has_ip_criteria {
-            let dom_norm = effective_domain.map(|d| d.trim_end_matches('.').to_lowercase());
+            let dom_norm = effective_domain.map(Self::normalize_domain);
 
             // 1. Check explicit exclusions first: any matching '!' pattern vetoes the rule.
             if let Some(ref dom) = dom_norm {
@@ -465,6 +593,10 @@ impl RuleEngine {
             .unwrap_or(false)
     }
 }
+
+#[cfg(test)]
+#[path = "unattributed_tests.rs"]
+mod unattributed_tests;
 
 #[cfg(test)]
 mod tests {

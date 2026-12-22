@@ -59,10 +59,11 @@ pub(super) struct FragmentDecision {
 /// Evaluates the first fragment of a UDP datagram sent by `process` and returns the verdict to
 /// apply to every fragment of that datagram.
 ///
-/// An unattributed process follows `unknownProcessAction` (overridden to Block by the kill
-/// switch). A proxied or chained flow cannot be relayed from fragments, so it is dropped when the
-/// kill switch is on and released directly when it is off; Direct passes and Block drops. A
-/// destination inside the Fake-IP range is never valid on the wire and is always dropped.
+/// An unattributed process follows the rules that are safe without knowing the program, else
+/// `unknownProcessAction` (overridden to Block by the kill switch). A proxied or chained flow
+/// cannot be relayed from fragments, so it is dropped when the kill switch is on and released
+/// directly when it is off; Direct passes and Block drops. A destination inside the Fake-IP range
+/// is never valid on the wire and is always dropped.
 pub(super) fn decide_first_udp_fragment(
     ctrl: &RouteWardController,
     process: Option<&ProcessIdentity>,
@@ -72,29 +73,29 @@ pub(super) fn decide_first_udp_fragment(
     let dst_host = frag.dst_ip.to_string();
     let attributed = process.filter(|p| !p.is_unattributed());
 
-    let (action, rule_name, process_label) = match attributed {
-        Some(p) => {
-            let eval = ctrl.evaluate_rule(&ConnectionRequest {
-                process_name: p.name.clone(),
-                process_path: Some(p.executable_path.clone()),
-                target_host: dst_host.clone(),
-                target_ip: Some(dst_host.clone()),
-                target_port: frag.dst_port,
-                protocol: TransportProtocol::Udp,
-            });
-            (eval.action, eval.matched_rule_name, p.name.clone())
-        }
-        None => {
-            let (action, rule_name) = ctrl.resolve_unknown_process_action(
+    let unknown = ProcessIdentity::default();
+    let identity = process.unwrap_or(&unknown);
+    let request = ConnectionRequest {
+        process_name: identity.name.clone(),
+        process_path: Some(identity.executable_path.clone()),
+        target_host: dst_host.clone(),
+        target_ip: Some(dst_host.clone()),
+        target_port: frag.dst_port,
+        protocol: TransportProtocol::Udp,
+    };
+    let (eval, process_label) = match attributed {
+        Some(p) => (ctrl.evaluate_rule(&request), p.name.clone()),
+        None => (
+            ctrl.evaluate_unattributed(
                 COMPONENT_WINDIVERT,
                 frag.src_port,
-                &dst_host,
-                frag.dst_port,
+                &request,
                 "process image unavailable",
-            );
-            (action, rule_name, "unattributed".to_string())
-        }
+            ),
+            "unattributed".to_string(),
+        ),
     };
+    let (action, rule_name) = (eval.action, eval.matched_rule_name);
 
     let is_fake_ip = matches!(frag.dst_ip, IpAddr::V4(v4) if ctrl.dns.is_in_fake_subnet(&v4));
     let verdict = if is_fake_ip {
@@ -346,6 +347,25 @@ mod tests {
         let decision = decide_first_udp_fragment(&controller(true), None, &frag);
         assert_eq!(decision.action, RuleAction::Block);
         assert_eq!(decision.verdict, UdpFragmentVerdict::Drop);
+    }
+
+    #[test]
+    fn unattributed_first_fragment_follows_the_shipped_lan_rule() {
+        let constants = SystemConstants::load_embedded().unwrap();
+        let mut profile = ProfileConfig::load_embedded_default().unwrap();
+        profile.enable_logging = false;
+        let ctrl = RouteWardController::new(constants, profile, "en");
+        let kernel = ProcessIdentity {
+            pid: 4,
+            name: "pid:4".to_string(),
+            executable_path: "pid:4".to_string(),
+        };
+        let mut packet = first_fragment_packet(445);
+        packet[16..20].copy_from_slice(&[192, 168, 1, 10]);
+        let lan = parse_udp_fragment_meta(&packet).expect("first fragment");
+        let decision = decide_first_udp_fragment(&ctrl, Some(&kernel), &lan);
+        assert_eq!(decision.action, RuleAction::Direct);
+        assert_eq!(decision.verdict, UdpFragmentVerdict::Reinject);
     }
 
     #[test]

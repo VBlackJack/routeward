@@ -2398,3 +2398,78 @@ fn loop_case_b0_dns_server_syn_with_a_stale_session_passes_and_clears_it() {
         assert!(fx.connections().is_empty());
     }
 }
+
+/// PID of the Windows kernel, whose image cannot be read.
+const PID_KERNEL: u32 = 4;
+const SMB_PORT: u16 = 445;
+/// Bound of the wait for a record written by a spawned task, and the pause between two looks.
+const RECORD_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
+const RECORD_POLL: std::time::Duration = std::time::Duration::from_millis(10);
+const LAN_V4: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 10);
+
+/// The shipped profile: its rules, default Direct, kill switch on, unknown programs blocked.
+fn shipped_policy(profile: &mut ProfileConfig) {
+    let shipped = ProfileConfig::load_embedded_default().expect("ProfileConfig");
+    profile.rules = shipped.rules;
+    profile.default_action = shipped.default_action;
+    profile.security_policy = shipped.security_policy;
+}
+
+#[test]
+fn unattributed_smb_reaches_the_lan_and_not_the_internet() {
+    const SRC_PORT: u16 = 40901;
+    let fx = Fixture::new(shipped_policy);
+    let kernel = Some((PID_KERNEL, PidResolutionSource::SocketLayer));
+    assert!(fx
+        .ctrl
+        .process_resolver
+        .resolve_by_pid(PID_KERNEL)
+        .is_unattributed());
+    let client = IpAddr::V4(CLIENT_V4);
+    let lan = IpAddr::V4(LAN_V4);
+
+    let syn = syn_packet(client, SRC_PORT, lan, SMB_PORT);
+    let mut pkt = syn.clone();
+    fx.dispatch_syn(&mut pkt, kernel);
+    assert_unmodified(only(take_sent()), &syn);
+
+    let datagram = udp_packet(client, SRC_PORT, lan, SMB_PORT, b"smb");
+    fx.dispatch_udp(&datagram, kernel);
+    assert_unmodified(only(take_sent()), &datagram);
+
+    let public = IpAddr::V4(PUBLIC_V4);
+    let mut pkt = syn_packet(client, SRC_PORT + 1, public, SMB_PORT);
+    fx.dispatch_syn(&mut pkt, kernel);
+    assert_rst(&only(take_sent()), client, SRC_PORT + 1, public, SMB_PORT);
+}
+
+#[test]
+fn unattributed_udp_blocked_by_the_worker_stays_blocked_in_the_forwarder() {
+    const SRC_PORT: u16 = 40903;
+    // A second evaluation would answer with the default proxy instead of the block.
+    let fx = Fixture::new(|profile| {
+        shipped_policy(profile);
+        profile.rules.clear();
+        profile.default_action = RuleAction::Proxy {
+            target_id: "missing-proxy".to_string(),
+        };
+    });
+    let client = IpAddr::V4(CLIENT_V4);
+    let datagram = udp_packet(client, SRC_PORT, IpAddr::V4(PUBLIC_V4), VOIP_PORT, b"leak");
+    let unattributed = fx.unattributed();
+    fx.dispatch_udp(&datagram, unattributed);
+    fx.runtime.block_on(async {
+        let deadline = tokio::time::Instant::now() + RECORD_PATIENCE;
+        while fx.connections().is_empty() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(RECORD_POLL).await;
+        }
+    });
+
+    let records = fx.connections();
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0].status, ConnectionStatus::Blocked);
+    assert_eq!(
+        records[0].block_reason,
+        Some(BlockReason::UnknownProcessPolicy)
+    );
+}

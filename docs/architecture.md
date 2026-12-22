@@ -76,6 +76,13 @@ RouteWard is structured as a Rust workspace with three crates (`routeward-core`,
 - **Unattributed Process Policy (`securityPolicy.unknownProcessAction`)**:
   - The default value of `securityPolicy.unknownProcessAction` in `configs/default_profile.json` and `SecurityPolicyConfig::default()` is now `Block` (`{ "type": "block" }`).
   - Whenever `securityPolicy.killSwitchEnabled = true`, any unattributed socket (`ProcessAttribution::Unknown`, unreadable process image `pid:<n>`, or unattributed local SOCKS5 client) whose configured `unknownProcessAction` is `Direct` (or absent) is overridden to `Block` and logged at `WARN` level (`SecurityPolicy:unknownProcessAction(KillSwitchOverride)`).
+  - Rules are read before this policy, but only a match that is safe without knowing the program is accepted (`RuleEngine::evaluate_unattributed_at`, used by the WinDivert, nftables, SOCKS5 and preview paths). This is what keeps kernel traffic, such as Windows file sharing (SMB, PID 4), working on the local network:
+    - a rule without process criteria is accepted when its action is `Block`, `Proxy` or `Chain`;
+    - a `Direct` rule without process criteria is accepted only when it names the destination: an address range other than `/0` that holds the real address, or a domain pattern other than a pure wildcard that matches a verified domain (Fake-IP map or SOCKS5 hostname). A domain read from TLS SNI or an HTTP `Host` header never opens a direct route;
+    - a rule with process criteria is accepted only when it blocks;
+    - otherwise `unknownProcessAction` applies. The default action of the profile never sends unattributed traffic out directly.
+  - A UDP datagram is evaluated once: the verdict of the WinDivert worker is passed to the forwarder, which never evaluates the rules a second time.
+  - Limit: a flow whose PID never resolves within `pendingSynTimeoutMs` is still dropped before any rule when the kill switch is on, and a local host reached through a name outside `bypassDomains` gets a Fake-IP address, which no address range matches.
   - Unreadable/exited process images (`pid:<n>`) are never cached in `ProcessResolver`.
 - **Unmapped / Expired Fake-IP Guard (`routeward-core::dns` & `interceptor`)**: Any connection targeting an IPv4 address inside the configured `fakeIpCidr` (`198.18.0.0/15`) that has no live non-expired domain mapping is blocked (`FakeIP:UnmappedOrExpired`) and logged at `WARN` level instead of falling through to `Direct`.
 - **Windows Trailing Relay Packet Guard (`windivert/worker.rs`)**: Outbound reply packets originating from the local transparent relay port (`10810`) after the corresponding `NatSessionEntry` has been removed are dropped instead of falling through to `WinDivertSend`.

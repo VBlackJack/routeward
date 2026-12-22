@@ -29,6 +29,8 @@ mod tcp_relay;
 #[cfg(test)]
 mod tests;
 mod udp_relay;
+#[cfg(test)]
+mod unattributed_tests;
 pub mod windivert;
 
 use crate::config::{InterceptionMode, ProfileConfig, SystemConstants};
