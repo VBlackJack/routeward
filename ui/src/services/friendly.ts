@@ -274,11 +274,26 @@ export function toSimpleActionChoice(
   return action.type === 'chain' ? 'proxy' : action.type;
 }
 
-/** Shows the engine fallback rule name through a localized label. */
+/** Plain labels of the rule names the engine gives to its own security decisions. */
+const ENGINE_POLICY_NAME_KEYS: Record<string, string> = {
+  'SecurityPolicy:blockQuicUdp443': 'rules.generated.policy_quic',
+  'SecurityPolicy:blockEncryptedDnsBypass': 'rules.generated.policy_encrypted_dns',
+  'SecurityPolicy:unknownProcessAction': 'rules.generated.policy_unknown_program',
+  'SecurityPolicy:unknownProcessAction(KillSwitchOverride)':
+    'rules.generated.policy_unknown_program_kill_switch',
+  'SecurityPolicy:FragmentedUdpBlocked': 'rules.generated.policy_fragmented_udp',
+  'SecurityPolicy:LocalNamePublicFqdnBlocked': 'rules.generated.policy_local_name',
+  'SecurityPolicy:FakeIpEgressGuard': 'rules.generated.policy_fake_ip',
+  'FakeIP:UnmappedOrExpired': 'rules.generated.policy_fake_ip'
+};
+
+/** Shows the names the engine generates through localized labels. */
 export function localizeEngineRuleName(name: string, t: Translate): string {
-  return name === UI_CONFIG.ENGINE_DEFAULT_RULE_NAME
-    ? t('rules.generated.default_policy')
-    : name;
+  if (name === UI_CONFIG.ENGINE_DEFAULT_RULE_NAME) {
+    return t('rules.generated.default_policy');
+  }
+  const key = ENGINE_POLICY_NAME_KEYS[name];
+  return key ? t(key) : name;
 }
 
 /**

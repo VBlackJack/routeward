@@ -14,6 +14,9 @@
  * limitations under the License.
  */
 
+use super::evidence::{
+    classify_negotiation, Destination, NegotiationTrace, ProxyObserver, ProxyOutcome, Request,
+};
 use super::ntlm::{
     extract_challenge_token, select_sspi_scheme, sspi_step_async, SspiClientSession, SspiScheme,
 };
@@ -39,6 +42,8 @@ const MAX_HTTP_AUTH_ATTEMPTS: usize = 4;
 const BASIC_AUTH_HEADER_PREFIX: &str = "Proxy-Authorization: Basic ";
 /// Authentication scheme name offered by Basic proxies in `Proxy-Authenticate`.
 const BASIC_SCHEME_NAME: &str = "Basic";
+/// Start of the status line of a well-formed HTTP answer.
+const HTTP_VERSION_PREFIX: &str = "HTTP/";
 
 enum HttpConnectOutcome {
     Connected,
@@ -286,6 +291,7 @@ impl ProxyConnector {
         target_host: &str,
         target_port: u16,
         constants: &SystemConstants,
+        observer: &dyn ProxyObserver,
     ) -> RouteWardResult<Box<dyn AsyncTunnelStream>> {
         let handshake_timeout = Duration::from_millis(constants.network.proxy_handshake_timeout_ms);
         let mut sspi_session: Option<SspiClientSession> = None;
@@ -294,10 +300,12 @@ impl ProxyConnector {
         for _attempt in 0..MAX_HTTP_AUTH_ATTEMPTS {
             let mut stream =
                 Self::open_single_transport(node, proxy_addr, Some(effective_spn), constants)
-                    .await?;
+                    .await
+                    .inspect_err(|_| observer.observe(&node.id, ProxyOutcome::Down))?;
             let mut should_reconnect = false;
             for _step in 0..MAX_HTTP_AUTH_ATTEMPTS {
-                match timeout(
+                let mut trace = NegotiationTrace::default();
+                let step = timeout(
                     handshake_timeout,
                     Self::negotiate_http_connect_step(
                         &mut stream,
@@ -307,12 +315,32 @@ impl ProxyConnector {
                         target_port,
                         &mut pending_auth_header,
                         &mut sspi_session,
+                        &mut trace,
                     ),
                 )
                 .await
                 .map_err(|_| RouteWardError::ConnectionTimeout {
                     key: ERR_KEY_CONNECTION_TIMEOUT,
-                })?? {
+                })
+                .and_then(|step| step);
+                let request = Request {
+                    protocol: node.protocol,
+                    target_host,
+                    target_port,
+                    destination: Destination::Traffic,
+                };
+                // An intermediate authentication step says nothing yet.
+                let conclusive = match &step {
+                    Ok(HttpConnectOutcome::Connected) => {
+                        classify_negotiation(Ok(()), trace, request)
+                    }
+                    Ok(_) => None,
+                    Err(err) => classify_negotiation(Err(err), trace, request),
+                };
+                if let Some(outcome) = conclusive {
+                    observer.observe(&node.id, outcome);
+                }
+                match step? {
                     HttpConnectOutcome::Connected => return Ok(stream),
                     HttpConnectOutcome::ContinueSameStream => continue,
                     HttpConnectOutcome::ReconnectRequired => {
@@ -326,6 +354,7 @@ impl ProxyConnector {
             }
         }
 
+        observer.observe(&node.id, ProxyOutcome::Down);
         Err(RouteWardError::AuthenticationRejected {
             key: ERR_KEY_AUTH_REJECTED,
         })
@@ -348,6 +377,26 @@ impl ProxyConnector {
         target_host: &str,
         target_port: u16,
     ) -> RouteWardResult<()> {
+        let mut trace = NegotiationTrace::default();
+        Self::negotiate_http_connect_traced(
+            stream,
+            node,
+            effective_spn,
+            target_host,
+            target_port,
+            &mut trace,
+        )
+        .await
+    }
+
+    pub(super) async fn negotiate_http_connect_traced<S: AsyncTunnelStream>(
+        stream: &mut S,
+        node: &ProxyNode,
+        effective_spn: &str,
+        target_host: &str,
+        target_port: u16,
+        trace: &mut NegotiationTrace,
+    ) -> RouteWardResult<()> {
         let mut sspi_session: Option<SspiClientSession> = None;
         let mut pending_auth_header = initial_basic_auth_header(node);
 
@@ -360,6 +409,7 @@ impl ProxyConnector {
                 target_port,
                 &mut pending_auth_header,
                 &mut sspi_session,
+                trace,
             )
             .await?
             {
@@ -378,6 +428,7 @@ impl ProxyConnector {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn negotiate_http_connect_step<S: AsyncTunnelStream>(
         stream: &mut S,
         node: &ProxyNode,
@@ -386,6 +437,7 @@ impl ProxyConnector {
         target_port: u16,
         pending_auth_header: &mut Option<String>,
         sspi_session: &mut Option<SspiClientSession>,
+        trace: &mut NegotiationTrace,
     ) -> RouteWardResult<HttpConnectOutcome> {
         ensure_safe_target_host(target_host)?;
         let host_port = Self::format_host_port(target_host, target_port);
@@ -394,6 +446,7 @@ impl ProxyConnector {
         let request = format!(
             "CONNECT {host_port} HTTP/1.1\r\nHost: {host_port}\r\n{auth_hdr}Proxy-Connection: Keep-Alive\r\n\r\n"
         );
+        trace.request_sent = true;
         stream.write_all(request.as_bytes()).await?;
 
         let parsed = read_http_response_headers(stream).await?;
@@ -481,6 +534,8 @@ impl ProxyConnector {
             return Ok(HttpConnectOutcome::ContinueSameStream);
         }
 
+        trace.refusal_received =
+            parsed.status_code != 0 && parsed.status_line.starts_with(HTTP_VERSION_PREFIX);
         Err(RouteWardError::ProtocolHandshake {
             key: ERR_KEY_HANDSHAKE_FAILED,
             detail: parsed.status_line,

@@ -18,13 +18,33 @@ use crate::checker::{ProxyChecker, ProxyHealthReport};
 use crate::config::ProxyNode;
 use crate::error::{RouteWardError, RouteWardResult, ERR_KEY_PROXY_NOT_FOUND};
 use crate::interceptor::{RouteWardController, COMPONENT_PROXY};
+use crate::proxy::evidence::{node_fingerprint, ProxyObserver, ProxyOutcome};
 use crate::proxy::uri::ProxyUriCodec;
 use crate::telemetry::LogLevel;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 /// Maximum number of proxies probed at the same time by `test_all_proxies`.
 const TEST_ALL_PROXIES_MAX_CONCURRENCY: usize = 8;
+
+/// What the negotiation of one proxy test showed.
+#[derive(Default)]
+struct TestVerdict(AtomicBool);
+
+impl TestVerdict {
+    fn proxy_answered(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+impl ProxyObserver for TestVerdict {
+    fn observe(&self, _proxy_id: &str, outcome: ProxyOutcome) {
+        if outcome == ProxyOutcome::Up {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+}
 
 /// Normalizes an optional SNI for comparison: trimmed, ASCII-lowercased, empty treated as absent.
 fn normalized_sni(sni: Option<&str>) -> Option<String> {
@@ -95,7 +115,16 @@ impl RouteWardController {
                 })?
         };
 
-        let report = ProxyChecker::test_proxy(&node, &self.constants).await;
+        let verdict = TestVerdict::default();
+        let report = ProxyChecker::test_proxy_observed(&node, &self.constants, &verdict).await;
+        // The test host is known to answer: only a proxy that answered is up, and every finished
+        // test leaves a status.
+        let outcome = if report.reachable || verdict.proxy_answered() {
+            ProxyOutcome::Up
+        } else {
+            ProxyOutcome::Down
+        };
+        self.record_proxy_outcome(proxy_id, node_fingerprint(&node), outcome);
         self.proxy_health
             .write()
             .insert(proxy_id.to_string(), report.clone());
@@ -223,6 +252,8 @@ impl RouteWardController {
     }
 
     pub(in crate::interceptor) fn sync_upstream_proxy_exclusions(&self) {
+        // Every change of the proxy list comes through here.
+        self.prune_proxy_evidence();
         let (mut upstream_endpoints, active_ids): (Vec<(IpAddr, u16)>, Vec<String>) = {
             let prof = self.profile.read();
             let endpoints = prof

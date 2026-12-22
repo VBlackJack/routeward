@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { useSyncExternalStore } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 import {
   FakeIpEntry,
   LogEntry,
@@ -23,6 +23,7 @@ import {
   TelemetrySnapshot,
   TrackedConnection
 } from '../types/routeward';
+import { isProxyOutageReason } from './blockReason';
 import { routewardClient } from './ipc';
 
 const subscribeRouteWardClient = (listener: () => void): (() => void) =>
@@ -69,15 +70,16 @@ const getBlockedCountSnapshot = (): number =>
 /** Error details that mark a blocked connection as a proxy or kill-switch failure. */
 const PROXY_FAILURE_DETAIL = /kill-?switch|upstream|proxy|timeout|unreachable/i;
 
-const getRecentKillSwitchFailureSnapshot = (): TrackedConnection | undefined =>
-  routewardClient
-    .listConnections()
-    .find(
-      (c) =>
-        c.status === 'blocked' &&
-        Boolean(c.errorDetail) &&
-        PROXY_FAILURE_DETAIL.test(c.errorDetail || '')
-    );
+/** A known reason decides; the error text is only read for daemons that send none. */
+function isProxyFailure(c: TrackedConnection): boolean {
+  if (c.status !== 'blocked') {
+    return false;
+  }
+  if (c.blockReason && c.blockReason !== 'unknown') {
+    return isProxyOutageReason(c.blockReason);
+  }
+  return Boolean(c.errorDetail) && PROXY_FAILURE_DETAIL.test(c.errorDetail || '');
+}
 
 /** Count only: the caller re-renders when the number changes, not on every tick. */
 export function useRouteWardFakeIpCount(): number {
@@ -89,12 +91,22 @@ export function useRouteWardBlockedCount(): number {
   return useSyncExternalStore(subscribeRouteWardClient, getBlockedCountSnapshot);
 }
 
-/** The first connection that failed because of the proxy path, if any. */
-export function useRouteWardRecentKillSwitchFailure():
-  | TrackedConnection
-  | undefined {
-  return useSyncExternalStore(
-    subscribeRouteWardClient,
-    getRecentKillSwitchFailureSnapshot
-  );
+/** The newest connection that failed on the path of this proxy (or of an unnamed one). */
+export function useRouteWardRecentKillSwitchFailure(
+  proxyId: string | null
+): TrackedConnection | undefined {
+  const getSnapshot = useCallback((): TrackedConnection | undefined => {
+    let newest: TrackedConnection | undefined;
+    for (const c of routewardClient.listConnections()) {
+      if (
+        isProxyFailure(c) &&
+        (c.proxyId === undefined || c.proxyId === proxyId) &&
+        (!newest || Date.parse(c.startedAt) > Date.parse(newest.startedAt))
+      ) {
+        newest = c;
+      }
+    }
+    return newest;
+  }, [proxyId]);
+  return useSyncExternalStore(subscribeRouteWardClient, getSnapshot);
 }

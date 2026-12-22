@@ -164,6 +164,47 @@ export const useEngineControl = (params: UseEngineControlParams) => {
     [pushErrorToast, pushToast, t]
   );
 
+  /** Switches the engine off then on again, as one action with one busy state. */
+  const handleRestartProtection = async () => {
+    if (togglingEngineRef.current) return;
+    togglingEngineRef.current = true;
+    setTogglingEngine(true);
+    // A failed stop must not prevent the start: the engine may have stopped anyway.
+    let stopped = false;
+    let startError: unknown = null;
+    try {
+      try {
+        await routewardClient.toggleEngine(false);
+        stopped = true;
+      } catch {
+        stopped = false;
+      }
+      let started = false;
+      try {
+        const diag = await routewardClient.toggleEngine(true);
+        started = !(diag && diag.running === false);
+      } catch (err) {
+        startError = err;
+      }
+      if (started) return;
+      if (stopped || !routewardClient.getDiagnostics().running) {
+        pushToast(t('app.toast.engine.restart_left_off'), 'error', {
+          label: t('app.toast.engine.turn_on'),
+          onAction: () => {
+            void handleToggleEngine(true);
+          }
+        });
+      } else if (startError) {
+        pushErrorToast(startError, 'app.toast.engine.start_failed');
+      } else {
+        pushToast(t('app.toast.engine.start_failed'), 'error');
+      }
+    } finally {
+      togglingEngineRef.current = false;
+      setTogglingEngine(false);
+    }
+  };
+
   /** Pauses protection in the daemon: it resumes by itself, even if this window is closed. */
   const handleTemporaryPause = async (minutes: number) => {
     if (togglingEngineRef.current) return;
@@ -212,6 +253,7 @@ export const useEngineControl = (params: UseEngineControlParams) => {
     handleStartAndEnableProtection,
     handleStartFromHome,
     handleToggleEngine,
+    handleRestartProtection,
     handleTemporaryPause
   };
 };

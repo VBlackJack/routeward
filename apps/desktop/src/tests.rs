@@ -2103,3 +2103,13 @@ mod desktop_log_bundle {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+#[test]
+fn quitting_stops_a_daemon_whose_automatic_start_is_pending() {
+    use crate::commands::quit_must_stop_daemon;
+
+    assert!(quit_must_stop_daemon(false, None, Some("error.key")));
+    assert!(quit_must_stop_daemon(true, None, None));
+    assert!(quit_must_stop_daemon(false, Some(1), None));
+    assert!(!quit_must_stop_daemon(false, None, None));
+}

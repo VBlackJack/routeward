@@ -404,3 +404,80 @@ describe('unblock flow with preview, confirmation and undo', () => {
     expect(typeof upsertRule.mock.calls[0][0].expiresAt).toBe('string');
   });
 });
+
+describe('BlockedView: unidentified program', () => {
+  beforeEach(async () => {
+    await i18n.changeLanguage('en');
+  });
+  afterEach(() => {
+    cleanup();
+  });
+
+  const entry = makeEntry({
+    processName: 'unknown',
+    processPath: 'pid:4',
+    destination: '192.168.1.20',
+    targetPort: 445,
+    blockReason: 'unknownProcessPolicy',
+    matchedRuleId: undefined,
+    matchedRule: 'SecurityPolicy:unknownProcessAction'
+  });
+
+  it('offers only to allow the address, and applies a local one at once with an undo', async () => {
+    const upsertRule = vi.fn().mockResolvedValue(undefined);
+    const notify = vi.fn();
+    function Harness() {
+      const flow = useUnblockFlow({
+        rules: [],
+        proxies: [],
+        chains: [],
+        t: (key, options) => i18n.t(key, options) as string,
+        previewRuleChange: vi.fn().mockResolvedValue(null),
+        upsertRule,
+        removeRule: vi.fn(),
+        onCommand: vi.fn(),
+        notify,
+        onError: vi.fn()
+      });
+      return (
+        <>
+          <BlockedView
+            entries={[entry]}
+            counters={null}
+            rules={[]}
+            proxies={[]}
+            chains={[]}
+            onChoose={(target, option, duration) => {
+              void flow.choose(target, option, duration);
+            }}
+            onSeeLogs={vi.fn()}
+          />
+          {flow.element}
+        </>
+      );
+    }
+    render(<Harness />);
+    expect(
+      screen.getByRole('region', { name: i18n.t('programs.unidentified.system_name') })
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/SecurityPolicy/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('blocked.row.unblock') }));
+    expect(
+      screen.queryByText(i18n.t('unblock.option.exception_app_direct.title'))
+    ).not.toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: new RegExp(i18n.t('unblock.option.allow_address.title'))
+      })
+    );
+    await waitFor(() => expect(upsertRule).toHaveBeenCalledTimes(1));
+    expect(upsertRule.mock.calls[0][0]).toMatchObject({
+      processPatterns: [],
+      domainPatterns: [],
+      ipCidrs: ['192.168.1.20/32']
+    });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await waitFor(() => expect(notify).toHaveBeenCalled());
+    expect(notify.mock.calls[0][2].label).toBe(i18n.t('app.toast.undo'));
+  });
+});

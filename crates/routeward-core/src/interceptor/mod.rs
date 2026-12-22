@@ -39,6 +39,7 @@ use crate::i18n::I18nRegistry;
 use crate::interceptor::backend::Interceptor;
 use crate::interceptor::nat::{SelfPortGuard, TransparentNatTable};
 use crate::process::ProcessResolver;
+use crate::proxy::evidence::{ProxyEvidenceStore, ProxyStatus};
 use crate::proxy::udp::UdpAssociationManager;
 use crate::telemetry::TelemetryHub;
 use dashmap::DashMap;
@@ -81,6 +82,39 @@ pub struct SystemDiagnostics {
     /// Error key of the last failed automatic start of protection, `null` when none.
     #[serde(default)]
     pub auto_start_error_key: Option<String>,
+    /// Whether the transparent interceptor is active; `null` while the engine is stopped.
+    #[serde(default)]
+    pub interception_active: Option<bool>,
+    /// What real traffic and proxy tests showed, for the proxies with a conclusive observation.
+    #[serde(default)]
+    pub proxy_status: Option<Vec<ProxyStatus>>,
+    /// How the daemon was started; this and the next fields are `null` outside a daemon.
+    #[serde(default)]
+    pub daemon_host: Option<DaemonHostKind>,
+    #[serde(default)]
+    pub daemon_pid: Option<u32>,
+    #[serde(default)]
+    pub daemon_started_at_epoch_ms: Option<u64>,
+    #[serde(default)]
+    pub daemon_version: Option<String>,
+}
+
+/// How a daemon process was started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DaemonHostKind {
+    /// By the service manager of the operating system.
+    Service,
+    /// As an ordinary process.
+    Process,
+}
+
+/// Identity of the daemon process hosting a controller.
+#[derive(Debug, Clone)]
+pub(super) struct DaemonHostInfo {
+    pub(super) kind: DaemonHostKind,
+    pub(super) pid: u32,
+    pub(super) started_at_epoch_ms: u64,
 }
 
 fn default_daemon_connected() -> bool {
@@ -209,6 +243,10 @@ pub struct RouteWardController {
     /// Latest proxy health reports by proxy id, filled when a proxy is tested.
     pub(super) proxy_health:
         Arc<RwLock<std::collections::HashMap<String, crate::checker::ProxyHealthReport>>>,
+    /// What real traffic showed about each proxy. Never read by predictions.
+    pub(super) proxy_evidence: Arc<ProxyEvidenceStore>,
+    /// Set for a daemon controller only.
+    pub(super) daemon_host: Option<Arc<DaemonHostInfo>>,
     /// Ids of the expired rules removed by the sweeper.
     pub(super) rule_expiry_tx: tokio::sync::broadcast::Sender<Vec<String>>,
 }

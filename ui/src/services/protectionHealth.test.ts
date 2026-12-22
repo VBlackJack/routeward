@@ -17,11 +17,17 @@
 import { describe, expect, it } from 'vitest';
 import en from '../../../locales/en.json';
 import fr from '../../../locales/fr.json';
-import { ProxyNode } from '../types/routeward';
+import { UI_CONFIG } from '../config/constants';
+import { ProxyNode, TrackedConnection } from '../types/routeward';
 import {
   computeProtectionHealth,
   formatPauseEnd,
   PROTECTION_HEALTH_TEXTS,
+  PROTECTION_HEALTH_VARIANT_KEYS,
+  isModeRestartPending,
+  isRecentProxyFailure,
+  protectionHealthParams,
+  protectionHealthTexts,
   ProtectionHealthInput,
   resolveProxyReachability,
   secondsUntil
@@ -154,5 +160,140 @@ describe('pause helpers', () => {
     expect(secondsUntil(10_500, 10_000)).toBe(1);
     expect(secondsUntil(10_000, 10_000)).toBe(0);
     expect(secondsUntil(9_000, 10_000)).toBe(0);
+  });
+});
+
+const NOW = 1_800_000_000_000;
+const FRESH = NOW - 60_000;
+const OLD = NOW - UI_CONFIG.PROXY_EVIDENCE_FRESH_MS - 1;
+
+function withStatus(
+  reachable: boolean,
+  checkedAtEpochMs: number,
+  extra: Partial<ProtectionHealthInput> = {}
+) {
+  return computeProtectionHealth({
+    ...input(
+      { proxyStatus: [{ proxyId: 'p1', reachable, checkedAtEpochMs }] },
+      { ...proxy, lastLatencyMs: 12 },
+      reachable ? 'unreachable' : 'reachable'
+    ),
+    nowMs: NOW,
+    ...extra
+  });
+}
+
+describe('health from the daemon proxy status', () => {
+  it('claims a hidden address only for a recent success', () => {
+    const health = withStatus(true, FRESH);
+    expect(health.state).toBe('active_proxy_ok');
+    expect(health.ipHidden).toBe(true);
+  });
+
+  it('turns an old success into a dated statement, toned by the kill switch', () => {
+    const on = withStatus(true, OLD, { killSwitchEnabled: true });
+    expect([on.state, on.tone, on.ipHidden]).toEqual(['active_proxy_stale', 'info', false]);
+    expect(on.proxyCheckedAtEpochMs).toBe(OLD);
+    expect(withStatus(true, OLD, { killSwitchEnabled: false }).tone).toBe('warn');
+  });
+
+  it('words the age of an old success in minutes, hours, then days', () => {
+    const age = (ms: number) =>
+      protectionHealthParams(withStatus(true, NOW - ms), 'fr', NOW).age;
+    expect(age(25 * 60_000)).toBe('il y a 25 min');
+    expect(age(3 * 3_600_000)).toBe('il y a 3 h');
+    expect(age(50 * 3_600_000)).toBe('il y a 2 j');
+  });
+
+  it('separates a recent failure from an old one', () => {
+    expect(withStatus(false, FRESH).state).toBe('active_proxy_unreachable');
+    const old = withStatus(false, OLD);
+    expect(old.state).toBe('active_proxy_untested');
+    expect(protectionHealthTexts(old).desc).toBe(PROTECTION_HEALTH_VARIANT_KEYS.checkedTooLongAgo);
+  });
+
+  it('ignores the stored latency and the id lists when the daemon reports no evidence', () => {
+    const health = computeProtectionHealth({
+      ...input({ proxyStatus: [] }, { ...proxy, lastLatencyMs: 12 }, 'reachable'),
+      nowMs: NOW
+    });
+    expect(health.state).toBe('active_proxy_untested');
+  });
+
+  it('uses the newest of the daemon evidence and the test made here', () => {
+    expect(
+      withStatus(true, OLD, { uiEvidence: { reachable: false, checkedAtEpochMs: FRESH } }).state
+    ).toBe('active_proxy_unreachable');
+    expect(
+      withStatus(true, FRESH, { uiEvidence: { reachable: false, checkedAtEpochMs: OLD } }).state
+    ).toBe('active_proxy_ok');
+  });
+
+  it('says apps connect directly when the kill switch is off', () => {
+    expect(protectionHealthTexts(withStatus(false, FRESH, { killSwitchEnabled: false })).desc).toBe(
+      PROTECTION_HEALTH_VARIANT_KEYS.unreachableWithoutKillSwitch
+    );
+    expect(protectionHealthTexts(withStatus(false, FRESH)).desc).toBe(
+      'dashboard.health.active_proxy_unreachable.desc'
+    );
+  });
+
+  it('has EN and FR variant texts', () => {
+    for (const key of Object.values(PROTECTION_HEALTH_VARIANT_KEYS)) {
+      expect(typeof lookup(en, key)).toBe('string');
+      expect(typeof lookup(fr, key)).toBe('string');
+    }
+  });
+});
+
+describe('interception state', () => {
+  it('wins over every other active state when the engine no longer filters', () => {
+    for (const primary of [proxy, null]) {
+      const health = computeProtectionHealth(
+        input({ interceptionMode: 'hybrid', interceptionActive: false }, primary, 'reachable')
+      );
+      expect([health.state, health.tone, health.ipHidden]).toEqual([
+        'active_interception_stopped',
+        'bad',
+        false
+      ]);
+    }
+  });
+
+  it('claims nothing for an older daemon or for the relay mode', () => {
+    for (const diag of [
+      {},
+      { interceptionActive: null, interceptionMode: 'hybrid' as const },
+      { interceptionActive: false, interceptionMode: 'relay' as const }
+    ]) {
+      expect(computeProtectionHealth(input(diag, proxy, 'reachable')).state).toBe(
+        'active_proxy_ok'
+      );
+    }
+  });
+
+  it('flags a relay mode that still waits for a restart', () => {
+    const diag = input({ interceptionMode: 'relay', interceptionActive: true }, null).diagnostics;
+    expect(isModeRestartPending(diag)).toBe(true);
+    expect(isModeRestartPending({ ...diag, interceptionActive: undefined })).toBe(false);
+    expect(isModeRestartPending({ ...diag, running: false })).toBe(false);
+  });
+});
+
+describe('isRecentProxyFailure (older daemon)', () => {
+  const failure = (at: number, proxyId?: string) =>
+    ({ startedAt: new Date(at).toISOString(), proxyId }) as TrackedConnection;
+
+  it('counts a recent failure of this proxy or of an unnamed one', () => {
+    expect(isRecentProxyFailure(failure(FRESH, 'p1'), proxy, undefined, NOW)).toBe(true);
+    expect(isRecentProxyFailure(failure(FRESH), proxy, undefined, NOW)).toBe(true);
+  });
+
+  it('ignores an old failure, another proxy and a failure followed by a success', () => {
+    expect(isRecentProxyFailure(failure(OLD, 'p1'), proxy, undefined, NOW)).toBe(false);
+    expect(isRecentProxyFailure(failure(FRESH, 'p2'), proxy, undefined, NOW)).toBe(false);
+    expect(
+      isRecentProxyFailure(failure(FRESH, 'p1'), proxy, { reachable: true, checkedAtEpochMs: NOW }, NOW)
+    ).toBe(false);
   });
 });

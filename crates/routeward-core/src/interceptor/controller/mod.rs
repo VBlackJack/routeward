@@ -23,6 +23,7 @@ mod os_scan;
 mod persistence;
 mod profile;
 mod proxies;
+mod proxy_evidence;
 mod status;
 
 #[cfg(test)]
@@ -39,7 +40,9 @@ use crate::interceptor::nat::TransparentNatTable;
 use crate::interceptor::nftables::NftablesInterceptor;
 #[cfg(windows)]
 use crate::interceptor::windivert::WinDivertInterceptor;
-use crate::interceptor::{RouteWardController, WarnRateLimiter, COMPONENT_ENGINE};
+use crate::interceptor::{
+    DaemonHostInfo, DaemonHostKind, RouteWardController, WarnRateLimiter, COMPONENT_ENGINE,
+};
 use crate::process::ProcessResolver;
 use crate::proxy::udp::UdpAssociationManager;
 use crate::rules::RuleEngine;
@@ -108,6 +111,17 @@ impl RouteWardController {
             Some(path) => controller.with_protection_state_path(path),
             None => controller,
         }
+    }
+
+    /// Marks this controller as hosted by the daemon process. Must be called before the
+    /// controller is cloned.
+    pub fn with_daemon_host(mut self, kind: DaemonHostKind) -> Self {
+        self.daemon_host = Some(Arc::new(DaemonHostInfo {
+            kind,
+            pid: std::process::id(),
+            started_at_epoch_ms: crate::system::protection_state::now_epoch_ms(),
+        }));
+        self
     }
 
     pub fn new_user_cli(constants: SystemConstants, profile: ProfileConfig, locale: &str) -> Self {
@@ -184,6 +198,8 @@ impl RouteWardController {
             engine_runtime: Arc::new(parking_lot::Mutex::new(None)),
             protection: Arc::new(super::protection::ProtectionRuntime::new(None)),
             proxy_health: Arc::new(RwLock::new(std::collections::HashMap::new())),
+            proxy_evidence: Arc::default(),
+            daemon_host: None,
             rule_expiry_tx: tokio::sync::broadcast::channel(RULE_EXPIRY_CHANNEL_CAPACITY).0,
         };
 

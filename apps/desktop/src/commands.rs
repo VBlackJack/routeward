@@ -196,6 +196,16 @@ pub(crate) fn exit_must_stop_engine(running: bool, paused_until_epoch_ms: Option
     running || paused_until_epoch_ms.is_some()
 }
 
+/// [`exit_must_stop_engine`] for a daemon this app started, which also must hear the stop when
+/// its automatic start failed: a pending retry would turn protection on with no window.
+pub(crate) fn quit_must_stop_daemon(
+    running: bool,
+    paused_until_epoch_ms: Option<u64>,
+    auto_start_error_key: Option<&str>,
+) -> bool {
+    exit_must_stop_engine(running, paused_until_epoch_ms) || auto_start_error_key.is_some()
+}
+
 /// What the desktop knows about the Windows service, cached so the synchronous session-end
 /// handler never has to query the service control manager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -300,6 +310,12 @@ impl DesktopCommandBridge {
             active_locale: i18n.get_locale(),
             paused_until_epoch_ms: None,
             auto_start_error_key: None,
+            interception_active: None,
+            proxy_status: None,
+            daemon_host: None,
+            daemon_pid: None,
+            daemon_started_at_epoch_ms: None,
+            daemon_version: None,
         };
 
         let initial_profiles = vec![ProfileSummary {
@@ -775,6 +791,13 @@ impl DesktopCommandBridge {
             let mut st = self.state.write();
             st.diagnostics.daemon_connected = false;
             st.diagnostics.running = false;
+            // Nothing is known about an unreachable daemon.
+            st.diagnostics.interception_active = None;
+            st.diagnostics.proxy_status = None;
+            st.diagnostics.daemon_host = None;
+            st.diagnostics.daemon_pid = None;
+            st.diagnostics.daemon_started_at_epoch_ms = None;
+            st.diagnostics.daemon_version = None;
             st.telemetry.download_bytes_per_sec = 0;
             st.telemetry.upload_bytes_per_sec = 0;
             st.telemetry.active_connections = 0;
@@ -1081,7 +1104,11 @@ impl DesktopCommandBridge {
             }
             return ExitDisposition::ProtectionContinues { announce };
         }
-        if exit_must_stop_engine(diag.running, diag.paused_until_epoch_ms) {
+        if quit_must_stop_daemon(
+            diag.running,
+            diag.paused_until_epoch_ms,
+            diag.auto_start_error_key.as_deref(),
+        ) {
             let stop = tokio::time::timeout(
                 Duration::from_secs(EXIT_STOP_ENGINE_TIMEOUT_SECS),
                 self.toggle_engine(false),

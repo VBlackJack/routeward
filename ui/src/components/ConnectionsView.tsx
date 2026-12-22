@@ -35,7 +35,7 @@ import { formatBytes } from '../services/ipc';
 import { UI_CONFIG } from '../config/constants';
 import {
   buildSimpleAppRule,
-  getFriendlyAppName,
+  buildSimpleSiteRuleId,
   localizeEngineRuleName,
   resolveSimpleProxyAction,
   resolveSimpleRuleId
@@ -47,7 +47,21 @@ import {
   RoutingRule,
   TrackedConnection
 } from '../types/routeward';
-import { findConnectionToExplain } from '../services/activityWhy';
+import {
+  connectionNeedsExplanation,
+  findConnectionToExplain
+} from '../services/activityWhy';
+import {
+  connectionDestination,
+  destinationCriteria,
+  isIpAddress,
+  isLocalDestination
+} from '../services/destination';
+import {
+  getExecutableLabel,
+  getProgramName,
+  isUnidentifiedProgram
+} from '../services/programIdentity';
 import { ActivityWhy } from './ActivityWhy';
 import { ExperienceMode } from './QuickSetupWizardModal';
 
@@ -64,6 +78,10 @@ export interface ConnectionsViewProps {
   onClearClosed: () => void;
   onTerminateConnection: (connectionId: string) => void;
   onQuickCreateRule: (rule: RoutingRule) => void;
+  /** Lets the destination of a connection through, for a program that cannot be identified. */
+  onAllowAddress?: (connection: TrackedConnection) => void;
+  /** Range of the stand-in addresses, to tell them from real ones. */
+  fakeIpCidr?: string;
   onMissingProxy?: () => void;
   onSwitchToExpert?: () => void;
   onExportActivity?: (format: 'csv' | 'json') => void;
@@ -73,7 +91,16 @@ export interface ConnectionsViewProps {
 
 type SimpleActivityFilter = 'all' | 'proxied' | 'blocked';
 
+/** Destination of a connection: its domain when known, else the address. */
+/** Unidentified programs are listed per destination: there is no application to group by. */
+function activityGroupKey(conn: TrackedConnection, fakeIpCidr: string): string {
+  return isUnidentifiedProgram(conn.processName, conn.processPath)
+    ? `unidentified:${conn.processPath.toLowerCase()}:${connectionDestination(conn, fakeIpCidr).toLowerCase()}`
+    : conn.processName.toLowerCase();
+}
+
 interface AppActivityGroup {
+  key: string;
   processName: string;
   count: number;
   totalBytes: number;
@@ -95,11 +122,15 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
   onClearClosed,
   onTerminateConnection,
   onQuickCreateRule,
+  onAllowAddress,
+  fakeIpCidr = '',
   onMissingProxy,
   onSwitchToExpert,
   onExportActivity,
   onSeeLogs
 }) => {
+  const destinationOf = (conn: TrackedConnection): string =>
+    connectionDestination(conn, fakeIpCidr);
   const { t } = useTranslation();
   const [filterText, setFilterText] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ConnectionStatus>(
@@ -114,7 +145,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
 
     for (const conn of connections) {
       const domainOrHost = conn.resolvedDomain || conn.targetHost;
-      const key = conn.processName.toLowerCase();
+      const key = activityGroupKey(conn, fakeIpCidr);
       const existing = map.get(key);
       const isBlocked = conn.status === 'blocked';
       const isDirect = conn.routeLabel.toLowerCase().includes('direct');
@@ -126,6 +157,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
 
       if (!existing) {
         map.set(key, {
+          key,
           processName: conn.processName,
           count: 1,
           totalBytes: conn.rxBytes + conn.txBytes,
@@ -161,11 +193,14 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
       }
       if (!q) return true;
       return (
+        getProgramName(group.processName, group.sampleConn.processPath, t)
+          .displayName.toLowerCase()
+          .includes(q) ||
         group.processName.toLowerCase().includes(q) ||
         group.domains.some((d) => d.toLowerCase().includes(q))
       );
     });
-  }, [connections, filterText, simpleFilter]);
+  }, [connections, filterText, simpleFilter, t, fakeIpCidr]);
 
   const selectedConnection = useMemo(
     () => connections.find((c) => c.id === selectedConnId) || null,
@@ -175,9 +210,16 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
   const failingByProcess = useMemo(() => {
     const map = new Map<string, TrackedConnection>();
     for (const group of groupedApps) {
-      const failing = findConnectionToExplain(connections, group.processName);
+      const failing = isUnidentifiedProgram(
+        group.processName,
+        group.sampleConn.processPath
+      )
+        ? (connections.find(
+            (c) => activityGroupKey(c, fakeIpCidr) === group.key && connectionNeedsExplanation(c)
+          ) ?? null)
+        : findConnectionToExplain(connections, group.processName);
       if (failing) {
-        map.set(group.processName, failing);
+        map.set(group.key, failing);
       }
     }
     return map;
@@ -192,13 +234,16 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
       if (!q) return true;
       return (
         c.processName.toLowerCase().includes(q) ||
+        getProgramName(c.processName, c.processPath, t)
+          .displayName.toLowerCase()
+          .includes(q) ||
         c.targetHost.toLowerCase().includes(q) ||
         (c.resolvedDomain && c.resolvedDomain.toLowerCase().includes(q)) ||
         c.matchedRule.toLowerCase().includes(q) ||
         c.routeLabel.toLowerCase().includes(q)
       );
     });
-  }, [connections, filterText, statusFilter]);
+  }, [connections, filterText, statusFilter, t]);
 
   const buildQuickProcessRule = (
     conn: TrackedConnection,
@@ -222,15 +267,16 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
   };
 
   const buildQuickDomainBlockRule = (conn: TrackedConnection) => {
-    const domain = conn.resolvedDomain || conn.targetHost;
+    const domain = destinationOf(conn);
     onQuickCreateRule({
-      id: resolveSimpleRuleId(rules, [], [domain]),
+      id: isIpAddress(domain)
+        ? buildSimpleSiteRuleId([domain])
+        : resolveSimpleRuleId(rules, [], [domain]),
       name: t('connections.quick.block_site', { domain }),
       enabled: true,
       priority: UI_CONFIG.DEFAULT_SITE_RULE_PRIORITY,
       processPatterns: [],
-      domainPatterns: [domain],
-      ipCidrs: [],
+      ...destinationCriteria(domain),
       portRanges: [],
       protocol: 'any',
       action: { type: 'block' }
@@ -381,10 +427,18 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
         ) : (
           <div className="space-y-2.5">
             {groupedApps.map((group) => {
-              const friendly = getFriendlyAppName(group.processName);
+              const friendly = getProgramName(
+                group.processName,
+                group.sampleConn.processPath,
+                t
+              );
+              const unidentified = isUnidentifiedProgram(
+                group.processName,
+                group.sampleConn.processPath
+              );
               return (
                 <div
-                  key={group.processName}
+                  key={group.key}
                   className="tf-card flex flex-wrap items-center justify-between gap-4 p-4"
                 >
                   <div className="space-y-1">
@@ -409,13 +463,31 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                     <div className="text-xs text-tf-secondary">
                       {group.domains.join(', ')}
                     </div>
-                    {failingByProcess.has(group.processName) ? (
-                      <ActivityWhy
-                        connection={failingByProcess.get(group.processName)!}
-                      />
+                    {failingByProcess.has(group.key) ? (
+                      <ActivityWhy connection={failingByProcess.get(group.key)!} />
                     ) : null}
+                    {unidentified && (
+                      <p className="text-[11px] text-tf-secondary">
+                        {t('programs.unidentified.explain')}{' '}
+                        {!isLocalDestination(destinationOf(group.sampleConn)) &&
+                          t('programs.unidentified.public_warning')}
+                      </p>
+                    )}
                   </div>
 
+                {unidentified ? (
+                  onAllowAddress &&
+                  destinationOf(group.sampleConn) && (
+                    <button
+                      type="button"
+                      onClick={() => onAllowAddress(group.sampleConn)}
+                      className="tf-surface-alt flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-tf-primary hover:border-tf-green"
+                    >
+                      <Globe className="h-3.5 w-3.5" />
+                      {t('programs.unidentified.allow_address')}
+                    </button>
+                  )
+                ) : (
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
@@ -463,6 +535,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                     {t('connections.simple.route_blocked')}
                   </button>
                   </div>
+                )}
                 </div>
               );
             })}
@@ -630,13 +703,14 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                             <Terminal className="h-4 w-4 text-tf-accent" />
                             <div>
                               <div className="font-semibold text-tf-primary">
-                                {conn.processName}{' '}
+                                {getExecutableLabel(conn.processName, conn.processPath, t)}{' '}
                                 <span className="font-mono text-[11px] text-tf-secondary">
                                   ({conn.pid})
                                 </span>
                               </div>
                               <div className="max-w-[180px] truncate text-[10px] text-tf-secondary">
-                                {conn.processPath}
+                                {!conn.processPath.startsWith(UI_CONFIG.PID_PATH_PREFIX) &&
+                                  conn.processPath}
                               </div>
                             </div>
                           </div>
@@ -738,7 +812,13 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                       {t('connections.inspector.drawer.executable_label')}:{' '}
                     </span>
                     <span className="font-bold text-tf-primary">
-                      {selectedConnection.processName}
+                      {
+                        getExecutableLabel(
+                          selectedConnection.processName,
+                          selectedConnection.processPath,
+                          t
+                        )
+                      }
                     </span>
                   </div>
                   <div>
@@ -754,7 +834,11 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                       {t('connections.inspector.drawer.path_label')}:{' '}
                     </span>
                     <span className="text-tf-primary">
-                      {selectedConnection.processPath}
+                      {selectedConnection.processPath.startsWith(
+                        UI_CONFIG.PID_PATH_PREFIX
+                      )
+                        ? '-'
+                        : selectedConnection.processPath}
                     </span>
                   </div>
                 </div>
@@ -790,6 +874,9 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                     </span>
                     <span className="text-tf-green">
                       {localizeEngineRuleName(selectedConnection.matchedRule, t)}
+                      {selectedConnection.matchedRule.startsWith(
+                        UI_CONFIG.ENGINE_POLICY_RULE_PREFIX
+                      ) && ` (${selectedConnection.matchedRule})`}
                     </span>
                   </div>
                   {selectedConnection.errorDetail && (
@@ -814,6 +901,29 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                   </span>
                 </div>
                 <div className="grid grid-cols-1 gap-2">
+                  {isUnidentifiedProgram(
+                    selectedConnection.processName,
+                    selectedConnection.processPath
+                  ) ? (
+                    <>
+                      <p className="text-[11px] text-tf-secondary">
+                        {t('programs.unidentified.explain')}{' '}
+                        {!isLocalDestination(destinationOf(selectedConnection)) &&
+                          t('programs.unidentified.public_warning')}
+                      </p>
+                      {onAllowAddress && destinationOf(selectedConnection) && (
+                        <button
+                          type="button"
+                          onClick={() => onAllowAddress(selectedConnection)}
+                          className="tf-surface-alt flex items-center justify-center gap-2 py-2 text-xs font-semibold text-tf-primary hover:border-tf-green"
+                        >
+                          <CheckCircle className="h-3.5 w-3.5" />
+                          {t('programs.unidentified.allow_address')}
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <>
                   <button
                     onClick={() =>
                       buildQuickProcessRule(selectedConnection, 'proxy')
@@ -841,12 +951,16 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({
                     <Ban className="h-3.5 w-3.5" />
                     {t('connections.inspector.drawer.block_process')}
                   </button>
+                    </>
+                  )}
                   <button
                     onClick={() => buildQuickDomainBlockRule(selectedConnection)}
                     className="tf-surface-alt flex items-center justify-center gap-2 py-2 text-xs font-semibold text-tf-orange hover:border-tf-orange"
                   >
                     <Globe className="h-3.5 w-3.5" />
-                    {t('connections.inspector.drawer.block_domain')}
+                    {isIpAddress(destinationOf(selectedConnection))
+                      ? t('connections.inspector.drawer.block_address')
+                      : t('connections.inspector.drawer.block_domain')}
                   </button>
                 </div>
               </div>

@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import React from 'react';
+import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Activity,
@@ -33,10 +33,11 @@ import {
 import { formatBytes, formatSampleTime } from '../services/format';
 import {
   computeProtectionHealth,
-  formatPauseEnd,
-  PROTECTION_HEALTH_TEXTS,
+  protectionHealthTexts,
+  protectionHealthParams,
   ProtectionHealth
 } from '../services/protectionHealth';
+import { getExecutableLabel } from '../services/programIdentity';
 import { UseCaseId } from '../services/protectionPresets';
 import {
   ProxyChain,
@@ -70,6 +71,8 @@ export interface DashboardViewProps {
   startingProtection?: boolean;
   onToggleEngine?: () => void;
   onTemporaryPause?: (minutes: number) => Promise<void> | void;
+  /** Switches protection off and on again, for an engine that no longer filters. */
+  onRestartProtection?: () => void;
   onStartAndEnableProtection?: () => Promise<void> | void;
   onApplyUseCase?: (
     useCase: DashboardUseCaseId
@@ -103,6 +106,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   startingProtection = false,
   onToggleEngine,
   onTemporaryPause,
+  onRestartProtection,
   onStartAndEnableProtection,
   onApplyUseCase,
   onTestPrimaryProxy,
@@ -122,7 +126,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     computeProtectionHealth({
       diagnostics,
       primaryProxy: proxies.find((p) => p.enabled) ?? null,
-      proxyReachability: 'unknown'
+      proxyReachability: 'unknown',
+      killSwitchEnabled: securityPolicy.killSwitchEnabled
     });
 
   if (experienceMode === 'simple') {
@@ -139,6 +144,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         startingProtection={startingProtection}
         onToggleEngine={onToggleEngine}
         onTemporaryPause={onTemporaryPause}
+        onRestartProtection={onRestartProtection}
         onStartAndEnableProtection={onStartAndEnableProtection}
         onApplyUseCase={onApplyUseCase}
         onTestPrimaryProxy={onTestPrimaryProxy}
@@ -155,20 +161,28 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     );
   }
 
-  const healthTexts = PROTECTION_HEALTH_TEXTS[health.state];
-  const healthTime =
-    health.pausedUntilEpochMs !== null
-      ? formatPauseEnd(health.pausedUntilEpochMs, i18n.language)
-      : '';
+  const healthTexts = protectionHealthTexts(health);
+  const healthParams = protectionHealthParams(health, i18n.language);
+  const primaryProxyId =
+    health.focusProxyId ?? proxies.find((p) => p.enabled)?.id;
+  const [testingProxy, setTestingProxy] = useState(false);
+  const needsProxyTest =
+    health.state === 'active_proxy_stale' ||
+    health.state === 'active_proxy_unreachable' ||
+    (health.state === 'active_proxy_untested' && health.proxyCheck === 'stale_down');
   const toneBorder =
     health.tone === 'ok'
       ? 'border-l-tf-green'
+      : health.tone === 'info'
+        ? 'border-l-tf-cyan'
       : health.tone === 'warn'
         ? 'border-l-tf-orange'
         : 'border-l-tf-red';
   const toneIconBox =
     health.tone === 'ok'
       ? 'bg-tf-green/20 text-tf-green'
+      : health.tone === 'info'
+        ? 'bg-tf-cyan/10 text-tf-cyan'
       : health.tone === 'warn'
         ? 'bg-tf-orange/20 text-tf-orange'
         : 'bg-tf-red/20 text-tf-primary';
@@ -212,7 +226,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div>
             <div className="flex items-center gap-2">
               <h2 className="text-sm font-bold text-tf-primary">
-                {t(healthTexts.title, { time: healthTime })}
+                <span role="status">{t(healthTexts.title, healthParams)}</span>
               </h2>
               <span
                 className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${toneIconBox}`}
@@ -221,12 +235,37 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </span>
             </div>
             <p className="mt-1 max-w-2xl text-xs text-tf-secondary">
-              {t(healthTexts.desc, { time: healthTime })}
+              {t(healthTexts.desc, healthParams)}
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {health.state === 'active_interception_stopped' && onRestartProtection && (
+            <button
+              type="button"
+              disabled={startingProtection}
+              onClick={onRestartProtection}
+              className="tf-btn-accent px-3.5 py-2 text-xs disabled:opacity-60"
+            >
+              {t('dashboard.health.restart_button')}
+            </button>
+          )}
+          {needsProxyTest && primaryProxyId && onTestPrimaryProxy && (
+            <button
+              type="button"
+              disabled={testingProxy}
+              onClick={() => {
+                setTestingProxy(true);
+                void Promise.resolve(onTestPrimaryProxy(primaryProxyId)).finally(() =>
+                  setTestingProxy(false)
+                );
+              }}
+              className="tf-btn-accent px-3.5 py-2 text-xs disabled:opacity-60"
+            >
+              {t('dashboard.health.test_button')}
+            </button>
+          )}
           <button
             onClick={onOpenWizard}
             className="tf-btn-accent flex items-center gap-2 px-3.5 py-2 text-xs"
@@ -236,9 +275,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </button>
           <button
             onClick={onNavigateRules}
-            className="tf-surface-alt flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-tf-primary hover:border-tf-accent"
+            className={
+              health.state === 'active_proxy_unused'
+                ? 'tf-btn-accent flex items-center gap-2 px-3.5 py-2 text-xs font-bold'
+                : 'tf-surface-alt flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-tf-primary hover:border-tf-accent'
+            }
           >
-            <Sparkles className="h-3.5 w-3.5 text-tf-accent" />
+            <Sparkles
+              className={`h-3.5 w-3.5 ${
+                health.state === 'active_proxy_unused' ? '' : 'text-tf-accent'
+              }`}
+            />
             {t('dashboard.health_banner.choose_apps_cta')}
           </button>
         </div>
@@ -478,7 +525,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <div className="flex items-center justify-between text-xs">
                       <div className="flex items-center gap-2 font-semibold text-tf-primary">
                         <Terminal className="h-3.5 w-3.5 text-tf-accent" />
-                        <span>{talker.processName}</span>
+                        <span>
+                          {getExecutableLabel(talker.processName, undefined, t)}
+                        </span>
                         <span className="rounded bg-tf-bg px-1.5 py-0.5 font-mono text-[10px] text-tf-secondary">
                           {talker.activeSockets}{' '}
                           {t('dashboard.top_talkers.panel.sockets')}

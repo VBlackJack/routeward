@@ -34,7 +34,6 @@ interface UseActivityDiagnosticsParams {
   t: AppTranslate;
   activeTab: NavTabId;
   setActiveTab: Dispatch<SetStateAction<NavTabId>>;
-  setProxyOutageDetected: Dispatch<SetStateAction<boolean>>;
   testAndRecordProxy: (
     proxyId: string
   ) => Promise<{ reachable: boolean } | null>;
@@ -48,7 +47,6 @@ export const useActivityDiagnostics = (params: UseActivityDiagnosticsParams) => 
     t,
     activeTab,
     setActiveTab,
-    setProxyOutageDetected,
     testAndRecordProxy,
     handleTemporaryPause,
     pushToast
@@ -120,7 +118,6 @@ export const useActivityDiagnostics = (params: UseActivityDiagnosticsParams) => 
         break;
       case 'testProxy':
         void testAndRecordProxy(fix.id).then((report) => {
-          setProxyOutageDetected(!report?.reachable);
           pushToast(
             report?.reachable
               ? t('app.toast.proxy.tested')

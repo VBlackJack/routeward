@@ -61,7 +61,7 @@
       "check_proxy": "Change proxy",
       "dismiss": "Dismiss",
       "title_no_killswitch": "Your proxy stopped responding",
-      "desc_no_killswitch": "Apps that use it may not connect. Pause protection for a while or check your proxy."
+      "desc_no_killswitch": "Apps that use it connect directly, with your real IP address. Check your proxy."
     },
     "header": {
       "brand": {
@@ -199,7 +199,9 @@
         "start_failed": "Protection could not be changed. Try again.",
         "paused_temporarily": "Protection paused for {{minutes}} min",
         "resumed_automatically": "Protection is back on",
-        "paused_until": "Protection paused until {{time}}"
+        "paused_until": "Protection paused until {{time}}",
+        "restart_left_off": "Protection is now off: it could not start again.",
+        "turn_on": "Turn protection on"
       },
       "daemon": {
         "started": "RouteWard is now running in the background",
@@ -232,6 +234,16 @@
     "service_notice": {
       "title": "RouteWard now runs in the background",
       "desc": "It starts with Windows, and closing the window keeps it running in the tray. If you ever lose your Internet connection, open \"Restore Internet\" from the Start menu.",
+      "dismiss": "Got it"
+    },
+    "mode_restart": {
+      "desc": "The new mode applies after a restart of the protection."
+    },
+    "process_notice": {
+      "title": "Protection runs outside the background service",
+      "desc": "It goes on after you close this window.",
+      "pid": "Process number: {{pid}}.",
+      "started": "Started: {{date}}.",
       "dismiss": "Got it"
     }
   },
@@ -311,7 +323,10 @@
       "uc_strict_desc": "Turns on every anti-leak protection (safety cutoff, protected DNS and leak blocking).",
       "resume_now": "Resume now",
       "verify_ip_paused": "Not hidden (protection is paused)",
-      "verify_ip_unverified": "Not verified yet: test your proxy"
+      "verify_ip_unverified": "Not verified yet: test your proxy",
+      "verify_ip_not_filtering": "Not verified: RouteWard no longer filters traffic",
+      "proxy_status_last_ok": "Last answered {{age}}",
+      "proxy_status_not_recent": "Not checked recently"
     },
     "tooltips": {
       "active_connections": "Number of apps on your computer currently exchanging data with the Internet.",
@@ -424,19 +439,49 @@
         "pill": "Active",
         "title": "Protection is on",
         "desc": "Your proxy has not been tested yet, so we cannot confirm that your IP address is hidden. Test the proxy to be sure.",
-        "badge": "Not verified"
+        "badge": "Not verified",
+        "desc_not_recent": "Your proxy has not been checked recently, so we cannot confirm that it answers or that your IP address is hidden. Check it now."
       },
       "active_proxy_unreachable": {
         "pill": "Proxy not responding",
         "title": "Your proxy is not responding",
         "desc": "Apps that use it may not be able to connect. Test the proxy, pause protection for a while, or change proxy.",
-        "badge": "Problem"
+        "badge": "Problem",
+        "desc_no_killswitch": "Apps that use it connect directly, with your real IP address. Test the proxy, or change proxy.",
+        "desc_named": "The proxy {{name}} does not answer. Apps that use it may not be able to connect. Test the proxy, pause protection for a while, or change proxy.",
+        "desc_named_no_killswitch": "The proxy {{name}} does not answer. Apps that use it connect directly, with your real IP address. Test the proxy, or change proxy."
       },
       "active_no_proxy": {
         "pill": "Active, no proxy",
         "title": "Active without a proxy",
         "desc": "Your IP address stays visible. Only your app rules (block or connect directly) apply.",
         "badge": "No proxy"
+      },
+      "restart_button": "Restart protection",
+      "test_button": "Check my proxy now",
+      "active_interception_stopped": {
+        "pill": "No longer filtering",
+        "title": "RouteWard is on but no longer filters traffic",
+        "desc": "Your apps may be cut off, or connect without the proxy. Restart protection.",
+        "badge": "Problem"
+      },
+      "active_proxy_stale": {
+        "pill": "Proxy seen {{age}}",
+        "title": "Protection on: proxy seen {{age}}",
+        "desc": "Your proxy last answered {{age}}. RouteWard does not know whether it still answers. Check it to be sure.",
+        "badge": "To check"
+      },
+      "active_proxy_unused": {
+        "pill": "Proxy not used",
+        "title": "No app goes through your proxy",
+        "desc": "Your proxy is ready, but every connection leaves without it. Choose the apps to protect.",
+        "badge": "Not used"
+      },
+      "active_checking": {
+        "pill": "Checking",
+        "title": "Checking protection...",
+        "desc": "RouteWard is checking that traffic goes through it.",
+        "badge": "Checking"
       }
     },
     "confirm": {
@@ -545,7 +590,8 @@
         "block_domain": "Block Target Domain",
         "terminate_socket": "Terminate Active Socket",
         "close": "Close Inspector",
-        "see_logs": "See logs of this connection"
+        "see_logs": "See logs of this connection",
+        "block_address": "Block this address"
       }
     },
     "quick": {
@@ -911,7 +957,14 @@
     },
     "generated": {
       "default_policy": "Default behavior",
-      "app_on_sites": "{{app}} on {{sites}}"
+      "app_on_sites": "{{app}} on {{sites}}",
+      "policy_quic": "Protection against QUIC (UDP 443)",
+      "policy_encrypted_dns": "Protection against private DNS bypass",
+      "policy_unknown_program": "Setting for unidentified programs",
+      "policy_unknown_program_kill_switch": "Safety cutoff for unidentified programs",
+      "policy_fragmented_udp": "Protection against split UDP packets",
+      "policy_local_name": "Protection for local network names",
+      "policy_fake_ip": "Protection against outdated DNS addresses"
     }
   },
   "dns": {
@@ -1343,7 +1396,13 @@
       "subtab_overview": "Overview",
       "subtab_dns": "Fake-IP DNS Cache",
       "subtab_logs": "Event Logs",
-      "subtab_checkup": "Check-up"
+      "subtab_checkup": "Check-up",
+      "daemon_host_label": "Protection runs as",
+      "daemon_host_service": "Background service",
+      "daemon_host_process": "Separate process",
+      "daemon_pid_label": "Process number",
+      "daemon_started_label": "Started",
+      "daemon_version_label": "Version"
     }
   },
   "format": {
@@ -1516,11 +1575,11 @@
       },
       "unknownProcessPolicy": {
         "title": "RouteWard could not tell which program this is",
-        "body": "The program behind this connection could not be identified, so your setting for unknown programs was applied. In most cases nothing needs fixing."
+        "body": "The program behind this connection could not be identified, so your setting for unidentified programs was applied. If something you need stops working, allow the address."
       },
       "unknownProcessKillSwitch": {
         "title": "Unknown program stopped by the safety cutoff",
-        "body": "RouteWard could not identify the program behind this connection, and the safety cutoff stops what it cannot identify. In most cases nothing needs fixing."
+        "body": "RouteWard could not identify the program behind this connection, and the safety cutoff stops what it cannot identify. If something you need stops working, allow the address."
       },
       "fakeIpEgressGuard": {
         "title": "An app used a stand-in address that no longer exists",
@@ -1615,6 +1674,11 @@
       "restart_app": {
         "title": "Then restart the app",
         "desc": "Close the app completely and open it again so it asks for fresh addresses."
+      },
+      "allow_address": {
+        "title": "Allow this address",
+        "desc_local": "Adds a rule for this local address only, with a direct connection, for every program. You can undo it.",
+        "desc_public": "Adds a rule for this address only, with a direct connection, for every program: your real IP address becomes visible to it."
       }
     },
     "rules": {
@@ -1787,6 +1851,19 @@
         "blocked": "Blocked list",
         "logs": "Logs"
       }
+    }
+  },
+  "programs": {
+    "unidentified": {
+      "name": "Unidentified program",
+      "system_name": "Windows (system)",
+      "explain": "RouteWard could not tell which program opened this connection, so no rule can be made for the program. Allowing the address applies to every program.",
+      "allow_address": "Allow this address",
+      "public_warning": "If you allow it, your real IP address becomes visible to it, for every program.",
+      "toast_saved": "Rule saved to allow {{name}} for every program",
+      "toast_rule_saved": "Rule saved",
+      "confirm_title": "Allow this address for every program?",
+      "confirm_intro": "{{name}} will see your real IP address, whichever program connects to it."
     }
   }
 }

@@ -25,12 +25,13 @@ import {
   TransportProtocol
 } from '../types/routeward';
 import { BlockFix, describeBlockReason } from './blockReason';
+import { destinationCriteria, isLocalDestination } from './destination';
 import {
-  getFriendlyAppName,
   resolveSimpleProxyAction,
   slugifyRuleKey,
   Translate
 } from './friendly';
+import { getProgramName, isUnidentifiedProgram } from './programIdentity';
 
 /** How long an exception lasts. "always" leaves the rule without an expiry. */
 export type UnblockDuration = 'minutes15' | 'hour1' | 'always';
@@ -52,10 +53,6 @@ const IN_PLACE_RULE_PREFIXES: readonly string[] = [
   UI_CONFIG.SIMPLE_RULE_ID_PREFIXES.SITE,
   UI_CONFIG.SIMPLE_RULE_ID_PREFIXES.QUICK
 ];
-
-const IPV4_PATTERN = /^\d{1,3}(\.\d{1,3}){3}$/;
-const IPV4_HOST_PREFIX_LENGTH = 32;
-const IPV6_HOST_PREFIX_LENGTH = 128;
 
 /** What the Unblock flow needs to know about one blocked record. */
 export interface UnblockTarget {
@@ -100,6 +97,8 @@ export interface UnblockOption {
   risk: UnblockRisk;
   /** True when the option can be limited in time (exceptions only). */
   supportsDuration: boolean;
+  /** Applied without a confirmation dialog, unless the daemon predicts it stays blocked. */
+  immediate?: boolean;
   /** Set for options that run an action instead of changing rules. */
   command?: UnblockCommand;
 }
@@ -235,10 +234,6 @@ export function cannotOutrankRule(blockingRule: RoutingRule | null): boolean {
   return blockingRule !== null && blockingRule.priority <= 0;
 }
 
-function isIpAddress(value: string): boolean {
-  return IPV4_PATTERN.test(value) || value.includes(':');
-}
-
 function makeOption(
   kind: UnblockOptionKind,
   route: UnblockRoute,
@@ -282,9 +277,49 @@ function commandOption(fix: BlockFix): UnblockOption | null {
   }
 }
 
+/** True when no program can be named for this record, so no rule can be written for one. */
+function isUnattributed(target: UnblockTarget): boolean {
+  return (
+    target.blockReason === 'unknownProcessPolicy' ||
+    target.blockReason === 'unknownProcessKillSwitch' ||
+    isUnidentifiedProgram(target.processName, target.processPath)
+  );
+}
+
+/**
+ * Drops every program-level choice of an unattributed record, and words the direct destination
+ * exception as "allow this address".
+ */
+function forUnattributed(
+  target: UnblockTarget,
+  options: UnblockOption[],
+  blockingRule: RoutingRule | null
+): UnblockOption[] {
+  const local = isLocalDestination(target.destination);
+  return options
+    .filter(
+      (o) =>
+        o.kind !== 'exceptionApp' &&
+        o.kind !== 'exceptionAppSite' &&
+        !(o.kind === 'changeRule' && (blockingRule?.processPatterns.length ?? 0) > 0)
+    )
+    .map((o) =>
+      o.kind === 'exceptionSite' && o.route === 'direct'
+        ? {
+            ...o,
+            titleKey: 'unblock.option.allow_address.title',
+            descKey: local
+              ? 'unblock.option.allow_address.desc_local'
+              : 'unblock.option.allow_address.desc_public',
+            immediate: local
+          }
+        : o
+    );
+}
+
 /**
  * Lists what can be done about one block, most useful first. Records whose reason is only
- * explained (QUIC, private DNS, unknown program) get no option at all.
+ * explained (QUIC, private DNS, local names) get no option at all.
  */
 export function listUnblockOptions(
   target: UnblockTarget,
@@ -358,7 +393,9 @@ export function listUnblockOptions(
       }
     }
   }
-  return options;
+  return isUnattributed(target)
+    ? forUnattributed(target, options, blockingRule)
+    : options;
 }
 
 function exceptionAction(
@@ -379,22 +416,14 @@ function buildException(
   temporary: boolean,
   ctx: UnblockContext
 ): RoutingRule {
-  const appName = getFriendlyAppName(target.processName).displayName;
+  const appName = getProgramName(target.processName, target.processPath, ctx.t).displayName;
   const appSlug = slugifyRuleKey(target.processName);
   const siteSlug = slugifyRuleKey(target.destination);
   const withApp = option.kind === 'exceptionApp' || option.kind === 'exceptionAppSite';
   const withSite = option.kind === 'exceptionSite' || option.kind === 'exceptionAppSite';
-  const destinationIsIp = isIpAddress(target.destination);
-  const ipCidrs =
-    withSite && destinationIsIp
-      ? [
-          `${target.destination}/${
-            target.destination.includes(':')
-              ? IPV6_HOST_PREFIX_LENGTH
-              : IPV4_HOST_PREFIX_LENGTH
-          }`
-        ]
-      : [];
+  const criteria = withSite
+    ? destinationCriteria(target.destination)
+    : { domainPatterns: [], ipCidrs: [] };
   const nameKey = nameKeyFor(option);
   let id: string;
   if (option.kind === 'exceptionApp') {
@@ -418,8 +447,7 @@ function buildException(
     enabled: true,
     priority,
     processPatterns: withApp ? [target.processName] : [],
-    domainPatterns: withSite && !destinationIsIp ? [target.destination] : [],
-    ipCidrs,
+    ...criteria,
     portRanges: [],
     protocol: 'any',
     action

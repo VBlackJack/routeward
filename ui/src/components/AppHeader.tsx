@@ -40,12 +40,16 @@ const statusToneClasses = (tone: ProtectionHealth['tone']) => {
   const pillClass =
     tone === 'ok'
       ? 'bg-tf-green/15 text-tf-green border-tf-green/40'
+      : tone === 'info'
+        ? 'bg-tf-cyan/10 text-tf-cyan border-tf-cyan/40'
       : tone === 'warn'
         ? 'bg-tf-orange/15 text-tf-orange border-tf-orange/40'
         : 'bg-tf-red/15 text-tf-primary border-tf-red/40';
   const dotClass =
     tone === 'ok'
       ? 'bg-tf-green'
+      : tone === 'info'
+        ? 'bg-tf-cyan'
       : tone === 'warn'
         ? 'bg-tf-orange'
         : 'bg-tf-red';

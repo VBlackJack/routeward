@@ -77,3 +77,31 @@ export function formatSampleTime(timestamp: string, now: Date = new Date()): str
   }
   return new Intl.DateTimeFormat(currentLocale(), { timeStyle: 'medium' }).format(date);
 }
+
+/** Date and time at which something started, in the language of the interface. */
+export function formatStartDate(epochMs: number, locale: string): string {
+  return new Intl.DateTimeFormat(locale, {
+    dateStyle: 'medium',
+    timeStyle: 'short'
+  }).format(new Date(epochMs));
+}
+
+const MS_PER_MINUTE = 60_000;
+const MINUTES_PER_HOUR = 60;
+const HOURS_PER_DAY = 24;
+/** Non-breaking spaces some locales put in relative times. */
+const NON_BREAKING_SPACES = /[\u00a0\u202f]/g;
+
+/** Age of a past moment in the language of the interface: minutes, then hours, then days. */
+export function formatRelativeAge(epochMs: number, locale: string, nowMs: number): string {
+  const format = new Intl.RelativeTimeFormat(locale, { style: 'short', numeric: 'always' });
+  const minutes = Math.max(1, Math.floor((nowMs - epochMs) / MS_PER_MINUTE));
+  const hours = Math.floor(minutes / MINUTES_PER_HOUR);
+  const text =
+    hours < 1
+      ? format.format(-minutes, 'minute')
+      : hours < HOURS_PER_DAY
+        ? format.format(-hours, 'hour')
+        : format.format(-Math.floor(hours / HOURS_PER_DAY), 'day');
+  return text.replace(NON_BREAKING_SPACES, ' ');
+}

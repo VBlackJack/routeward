@@ -264,6 +264,14 @@ export interface TelemetrySnapshot {
   topTalkers: ProcessTrafficSummary[];
 }
 
+/** Last evidence the daemon has about one proxy, from real traffic and tests. */
+export interface ProxyStatusEntry {
+  proxyId: string;
+  reachable: boolean;
+  /** Rounded to the minute by the daemon. */
+  checkedAtEpochMs: number;
+}
+
 export interface SystemDiagnostics {
   daemonConnected: boolean;
   running: boolean;
@@ -279,6 +287,16 @@ export interface SystemDiagnostics {
   pausedUntilEpochMs: number | null;
   /** Error key of the last failed automatic start of protection, null when there is none. */
   autoStartErrorKey: string | null;
+  /*
+   * The fields below are absent (or null) on an older daemon: the UI then claims nothing about them.
+   */
+  /** Whether traffic is being filtered; null when the engine is stopped. */
+  interceptionActive?: boolean | null;
+  proxyStatus?: ProxyStatusEntry[] | null;
+  daemonHost?: 'service' | 'process' | null;
+  daemonPid?: number | null;
+  daemonStartedAtEpochMs?: number | null;
+  daemonVersion?: string | null;
 }
 
 export interface FakeIpEntry {

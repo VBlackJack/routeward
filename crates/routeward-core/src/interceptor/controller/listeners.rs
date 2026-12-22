@@ -57,18 +57,11 @@ impl RouteWardController {
     pub(in crate::interceptor) fn bind_udp_v4_exclusive(
         addr: std::net::SocketAddrV4,
     ) -> std::io::Result<UdpSocket> {
-        use std::os::windows::io::{AsRawSocket, FromRawSocket};
+        use std::os::windows::io::AsRawSocket;
         use windows_sys::Win32::Networking::WinSock::{
-            bind, socket, AF_INET, INVALID_SOCKET, IN_ADDR, IN_ADDR_0, IPPROTO_UDP, SOCKADDR,
-            SOCKADDR_IN, SOCKET_ERROR, SOCK_DGRAM,
+            bind, AF_INET, IN_ADDR, IN_ADDR_0, SOCKADDR, SOCKADDR_IN, SOCKET_ERROR,
         };
-        // Trigger Rust std Winsock initialization before raw socket() calls.
-        let _ = tokio::net::TcpSocket::new_v4();
-        let raw = unsafe { socket(AF_INET as i32, SOCK_DGRAM, IPPROTO_UDP) };
-        if raw == INVALID_SOCKET {
-            return Err(std::io::Error::last_os_error());
-        }
-        let std_sock = unsafe { std::net::UdpSocket::from_raw_socket(raw as _) };
+        let std_sock = Self::new_uninherited_udp_socket(AF_INET)?;
         let raw_handle = std_sock.as_raw_socket() as _;
         Self::set_exclusive_addr_use(raw_handle)?;
         let sockaddr = SOCKADDR_IN {
@@ -93,6 +86,37 @@ impl RouteWardController {
         }
         std_sock.set_nonblocking(true)?;
         UdpSocket::from_std(std_sock)
+    }
+
+    /// Creates an unbound overlapped UDP socket that child processes do not inherit. A handle
+    /// from `socket()` is inheritable: a child spawned while the engine runs would keep the port
+    /// bound after the engine stopped.
+    #[cfg(windows)]
+    fn new_uninherited_udp_socket(family: u16) -> std::io::Result<std::net::UdpSocket> {
+        use std::os::windows::io::FromRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{
+            WSASocketW, INVALID_SOCKET, IPPROTO_UDP, SOCK_DGRAM, WSA_FLAG_NO_HANDLE_INHERIT,
+            WSA_FLAG_OVERLAPPED,
+        };
+        // Trigger Rust std Winsock initialization before the raw call.
+        let _ = tokio::net::TcpSocket::new_v4();
+        // SAFETY: a null protocol information pointer and a zero group are documented values;
+        // the other arguments are plain integers.
+        let raw = unsafe {
+            WSASocketW(
+                i32::from(family),
+                SOCK_DGRAM,
+                IPPROTO_UDP,
+                std::ptr::null(),
+                0,
+                WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT,
+            )
+        };
+        if raw == INVALID_SOCKET {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: `raw` was just returned by `WSASocketW` and is owned by nothing else.
+        Ok(unsafe { std::net::UdpSocket::from_raw_socket(raw as _) })
     }
 
     /// Sets `SO_EXCLUSIVEADDRUSE` on a raw Winsock socket (must run before `bind`).
@@ -292,19 +316,12 @@ impl RouteWardController {
         }
         #[cfg(windows)]
         {
-            use std::os::windows::io::{AsRawSocket, FromRawSocket};
+            use std::os::windows::io::AsRawSocket;
             use windows_sys::Win32::Networking::WinSock::{
-                bind, setsockopt, socket, AF_INET6, IN6_ADDR, IN6_ADDR_0, INVALID_SOCKET,
-                IPPROTO_IPV6, IPPROTO_UDP, IPV6_V6ONLY, SOCKADDR, SOCKADDR_IN6, SOCKADDR_IN6_0,
-                SOCKET_ERROR, SOCK_DGRAM,
+                bind, setsockopt, AF_INET6, IN6_ADDR, IN6_ADDR_0, IPPROTO_IPV6, IPV6_V6ONLY,
+                SOCKADDR, SOCKADDR_IN6, SOCKADDR_IN6_0, SOCKET_ERROR,
             };
-            // Trigger Rust std Winsock initialization before raw socket() calls.
-            let _ = tokio::net::TcpSocket::new_v6();
-            let raw = unsafe { socket(AF_INET6 as i32, SOCK_DGRAM, IPPROTO_UDP) };
-            if raw == INVALID_SOCKET {
-                return Err(std::io::Error::last_os_error());
-            }
-            let std_sock = unsafe { std::net::UdpSocket::from_raw_socket(raw as _) };
+            let std_sock = Self::new_uninherited_udp_socket(AF_INET6)?;
             let on: i32 = 1;
             let raw_handle = std_sock.as_raw_socket() as _;
             Self::set_exclusive_addr_use(raw_handle)?;
@@ -395,6 +412,52 @@ impl RouteWardController {
         {
             let _ = sock;
             Ok(())
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use crate::interceptor::RouteWardController;
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV4};
+    use std::os::windows::io::AsRawSocket;
+    use std::time::Duration;
+    use tokio::net::UdpSocket;
+    use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE_FLAG_INHERIT};
+
+    /// Generous, for a loaded machine.
+    const RECEIVE_PATIENCE: Duration = Duration::from_secs(30);
+
+    async fn assert_uninherited_and_receiving(listener: UdpSocket) {
+        let mut flags = 0u32;
+        // SAFETY: the handle belongs to `listener`, which outlives the call, and `flags` is a
+        // writable integer.
+        let read = unsafe { GetHandleInformation(listener.as_raw_socket() as _, &mut flags) };
+        assert_ne!(read, 0, "{}", std::io::Error::last_os_error());
+        assert_eq!(flags & HANDLE_FLAG_INHERIT, 0, "the socket is inheritable");
+
+        let target = listener.local_addr().expect("listener address");
+        let sender = UdpSocket::bind((target.ip(), 0)).await.expect("sender");
+        sender.send_to(b"ping", target).await.expect("send");
+        let mut buf = [0u8; 16];
+        let (len, _) = tokio::time::timeout(RECEIVE_PATIENCE, listener.recv_from(&mut buf))
+            .await
+            .expect("datagram in time")
+            .expect("receive");
+        assert_eq!(&buf[..len], b"ping");
+    }
+
+    #[tokio::test]
+    async fn udp_listeners_are_not_inheritable_and_still_receive() {
+        let v4 =
+            RouteWardController::bind_udp_v4_exclusive(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
+                .expect("IPv4 listener");
+        assert_uninherited_and_receiving(v4).await;
+
+        if std::net::UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).is_ok() {
+            let v6 = RouteWardController::bind_udp_v6_only(Ipv6Addr::LOCALHOST, 0)
+                .expect("IPv6 listener");
+            assert_uninherited_and_receiving(v6).await;
         }
     }
 }

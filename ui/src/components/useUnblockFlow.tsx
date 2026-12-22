@@ -15,7 +15,8 @@
  */
 
 import React, { useCallback, useState } from 'react';
-import { getFriendlyAppName, Translate } from '../services/friendly';
+import { Translate } from '../services/friendly';
+import { getProgramName, isUnidentifiedProgram } from '../services/programIdentity';
 import {
   buildPreviewRequest,
   buildUnblockPlan,
@@ -61,6 +62,8 @@ interface PendingUnblock {
   plan: UnblockPlan;
   changes: string[];
   preview: PreviewRuleChangeResponse | null;
+  /** Message once applied; for an unidentified program it only says the rule is saved. */
+  doneKey: string;
 }
 
 /** Applies a set of rule changes one call at a time with the existing upsert and remove calls. */
@@ -87,6 +90,25 @@ export function useUnblockFlow(deps: UnblockFlowDeps): {
 } {
   const [pending, setPending] = useState<PendingUnblock | null>(null);
   const { t } = deps;
+
+  const confirm = useCallback(
+    (current: PendingUnblock) => {
+      setPending(null);
+      applyChanges(deps, current.plan.upserts, current.plan.removeIds)
+        .then(() => {
+          deps.notify(t(current.doneKey, { name: current.subject }), 'success', {
+            label: t('app.toast.undo'),
+            onAction: () => {
+              applyChanges(deps, current.plan.undoUpserts, current.plan.undoRemoveIds)
+                .then(() => deps.notify(t('app.toast.undo_applied'), 'info'))
+                .catch(deps.onError);
+            }
+          });
+        })
+        .catch(deps.onError);
+    },
+    [deps, t]
+  );
 
   const choose = useCallback(
     async (
@@ -115,33 +137,31 @@ export function useUnblockFlow(deps: UnblockFlowDeps): {
         })
         .catch(() => null);
       const siteOnly = option.kind === 'exceptionSite';
-      setPending({
+      const next: PendingUnblock = {
         subject: siteOnly
           ? target.destination
-          : getFriendlyAppName(target.processName).displayName,
+          : getProgramName(target.processName, target.processPath, deps.t).displayName,
         plan,
         changes: describePlanChanges(plan, deps.rules, deps.t),
-        preview
-      });
+        preview,
+        doneKey: !isUnidentifiedProgram(target.processName, target.processPath)
+          ? 'unblock.toast.done'
+          : siteOnly
+            ? 'programs.unidentified.toast_saved'
+            : 'programs.unidentified.toast_rule_saved'
+      };
+      const stillBlocked =
+        preview !== null &&
+        (preview.policyOverride !== undefined ||
+          preview.evaluation.action.type === 'block');
+      if (option.immediate && !stillBlocked) {
+        confirm(next);
+        return;
+      }
+      setPending(next);
     },
-    [deps]
+    [deps, confirm]
   );
-
-  const confirm = (current: PendingUnblock) => {
-    setPending(null);
-    applyChanges(deps, current.plan.upserts, current.plan.removeIds)
-      .then(() => {
-        deps.notify(t('unblock.toast.done', { name: current.subject }), 'success', {
-          label: t('app.toast.undo'),
-          onAction: () => {
-            applyChanges(deps, current.plan.undoUpserts, current.plan.undoRemoveIds)
-              .then(() => deps.notify(t('app.toast.undo_applied'), 'info'))
-              .catch(deps.onError);
-          }
-        });
-      })
-      .catch(deps.onError);
-  };
 
   const element = pending ? (
     <UnblockConfirm

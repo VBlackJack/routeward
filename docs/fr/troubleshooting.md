@@ -52,7 +52,20 @@ Si une application ou un site web ne charge plus lorsque la protection est activ
 
 - **Débloquer en 1 clic** : depuis l'onglet **Accueil**, cliquez sur **Une app ne marche plus ?** pour voir les dernières connexions bloquées ou en erreur et autoriser l'application ou le site en **Direct**.
 - **Mettre en pause temporairement** : utilisez **Pause 15 min** ou **Pause 1 h** depuis **Accueil** ; la protection se réactive automatiquement à la fin du délai.
-- **Alerte coupure proxy** : si le Kill-Switch bloque Internet parce que votre proxy ne répond plus, une bannière propose directement **Pause 15 min** ou **Changer de proxy**.
+- **Alerte coupure proxy** : quand un proxy utilisé par votre trafic ne répond plus, une bannière dit ce qui arrive à vos applications. Avec le kill switch, elles sont coupées et **Pause 15 min** est proposé. Sans lui, elles se connectent directement avec votre vraie adresse IP et le premier choix est de changer de proxy.
+
+Ce que veut dire l'état affiché sur l'**Accueil** :
+
+| État | Signification | Que faire |
+|---|---|---|
+| Protégé : votre proxy répond | Un proxy utilisé a répondu il y a moins de 10 minutes | Rien |
+| Proxy vu il y a un moment | Le proxy a répondu, mais pas dans les 10 dernières minutes | **Vérifier mon proxy maintenant** pour en être sûr |
+| Aucune application ne passe par votre proxy | Le proxy est prêt, mais aucune règle ne lui envoie quoi que ce soit | Choisir les applications à protéger |
+| Votre proxy ne répond pas | La dernière connexion ou le dernier test à travers lui a échoué | Le tester ou changer de proxy |
+| RouteWard est activé mais ne filtre plus le trafic | Le moteur tourne, mais l'interception du trafic s'est arrêtée | **Redémarrer la protection** |
+| La protection fonctionne en dehors du service de fond | Un daemon lancé à la main porte la protection ; il continue après la fermeture de la fenêtre | Noter le numéro de processus affiché pour pouvoir l'arrêter |
+
+RouteWard sait si un proxy répond grâce à votre propre trafic et aux tests que vous lancez. Il n'envoie aucune sonde périodique.
 - **Revenir à une base saine** : dans **Réglages**, cliquez sur **Rétablir les réglages par défaut**. RouteWard sauvegarde automatiquement votre profil actuel avant de réinitialiser.
 
 ## 1. Pare-feu Windows et Paquets Réfléchis Entrants (`TCP 10810`)
@@ -254,7 +267,7 @@ Redémarrer les applications listées (ou recharger la page, ou rouvrir la sessi
 - **Internet se coupe quand RouteWard est réduit dans la barre système** : RouteWard affiche une notification Windows native lorsque le proxy ne répond plus et que le coupe-circuit protège votre vraie IP. Faites un clic droit sur l'icône colorée dans la barre système et choisissez **Pause 15 minutes** (ou ouvrez RouteWard et cliquez sur **Passer en principal** sur un autre proxy).
 - **Une application ou un site précis ne fonctionne plus** : cliquez sur **Une app ne marche plus ?** sur l'Accueil en Mode Simple pour l'autoriser en Direct en 1 clic.
 - **Une règle d'exclusion de site semble ignorée** : utilisez le champ **Par où passe un site ?** dans **Mes Apps & Sites**. Si une règle plus large passe devant, RouteWard affiche un avertissement avec un bouton **Faire passer en premier** en 1 clic.
-- **Box Internet (`192.168.x.x`) ou imprimante Wi-Fi inaccessible** : activez le pack en 1 clic **Box & Imprimantes (Réseau local)** dans **Mes Apps & Sites**.
+- **Box Internet (`192.168.x.x`), partage de fichiers ou imprimante Wi-Fi inaccessible** : activez le pack en 1 clic **Box & Imprimantes (Réseau local)** dans **Mes Apps & Sites**. Il couvre aussi le partage de fichiers Windows, dont le trafic vient du système et non d'un programme identifiable. Pour un seul appareil, utilisez **Autoriser cette adresse** dans **Activité > Bloqué**.
 
 ## 15. "Quitter" Garde la Protection Active en Arrière-Plan
 

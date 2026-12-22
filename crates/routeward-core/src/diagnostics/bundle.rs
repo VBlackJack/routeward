@@ -374,6 +374,12 @@ mod tests {
             active_locale: "en".to_string(),
             paused_until_epoch_ms: None,
             auto_start_error_key: None,
+            interception_active: None,
+            proxy_status: None,
+            daemon_host: None,
+            daemon_pid: None,
+            daemon_started_at_epoch_ms: None,
+            daemon_version: None,
         }
     }
 

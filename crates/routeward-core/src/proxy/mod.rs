@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+pub mod evidence;
 pub mod http_host;
 pub mod ntlm;
 pub mod sni;

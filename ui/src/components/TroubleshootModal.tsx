@@ -17,7 +17,13 @@
 import React, { useId, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CheckCircle2, Globe, LifeBuoy, ShieldAlert, X } from 'lucide-react';
-import { getFriendlyAppName, getHumanErrorKey } from '../services/friendly';
+import { getHumanErrorKey } from '../services/friendly';
+import { describeBlockReason, isKnownBlockReason } from '../services/blockReason';
+import {
+  connectionDestination,
+  isLocalDestination
+} from '../services/destination';
+import { getProgramName, isUnidentifiedProgram } from '../services/programIdentity';
 import {
   formatPauseEnd,
   ProtectionHealth
@@ -30,6 +36,8 @@ export interface TroubleshootModalProps {
   connections: TrackedConnection[];
   /** Shared protection state, used to explain an empty list (paused, stopped). */
   health?: ProtectionHealth;
+  /** Range of the stand-in addresses, to tell them from real ones. */
+  fakeIpCidr?: string;
   /** Tests the proxy that is currently in use. */
   onTestProxy?: () => void;
   /** Pauses protection for the given number of minutes. */
@@ -53,6 +61,7 @@ const PROXY_DOWN_REASON_KEYS: readonly string[] = [
 export const TroubleshootModal: React.FC<TroubleshootModalProps> = ({
   connections,
   health,
+  fakeIpCidr = '',
   onTestProxy,
   onPauseProtection,
   onChangeProxy,
@@ -85,7 +94,9 @@ export const TroubleshootModal: React.FC<TroubleshootModalProps> = ({
   const proxyDownCount = recentIssues.filter((conn) =>
     PROXY_DOWN_REASON_KEYS.includes(getHumanErrorKey(conn.errorDetail))
   ).length;
+  // Old errors never contradict a proxy that is known to answer now.
   const mostlyProxyDown =
+    health?.state !== 'active_proxy_ok' &&
     recentIssues.length > 0 && proxyDownCount * 2 > recentIssues.length;
 
   const emptyMessage =
@@ -187,9 +198,16 @@ export const TroubleshootModal: React.FC<TroubleshootModalProps> = ({
             </div>
           ) : (
             recentIssues.map((conn) => {
-              const target = conn.resolvedDomain || conn.targetHost;
-              const friendly = getFriendlyAppName(conn.processName);
-              const reasonKey = getHumanErrorKey(conn.errorDetail);
+              const target = connectionDestination(conn, fakeIpCidr);
+              const friendly = getProgramName(conn.processName, conn.processPath, t);
+              const unidentified = isUnidentifiedProgram(
+                conn.processName,
+                conn.processPath
+              );
+              // Same words as the Blocked tab when the daemon says why.
+              const reasonKey = isKnownBlockReason(conn.blockReason)
+                ? describeBlockReason(conn.blockReason).titleKey
+                : getHumanErrorKey(conn.errorDetail);
               return (
                 <div
                   key={conn.id}
@@ -213,23 +231,37 @@ export const TroubleshootModal: React.FC<TroubleshootModalProps> = ({
                     <p className="text-[11px] text-tf-orange">
                       {t(reasonKey)}
                     </p>
+                    {unidentified && (
+                      <p className="text-[11px] text-tf-secondary">
+                        {t('programs.unidentified.explain')}{' '}
+                        {!isLocalDestination(target) &&
+                          t('programs.unidentified.public_warning')}
+                      </p>
+                    )}
                   </div>
                   <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => onAllowAppDirect(conn)}
-                      className="rounded-tf-md bg-tf-green/20 px-2.5 py-1.5 text-[11px] font-bold text-tf-green transition hover:bg-tf-green/30"
-                    >
-                      {t('troubleshoot.modal.allow_app_direct')}
-                    </button>
+                    {!unidentified && (
+                      <button
+                        type="button"
+                        onClick={() => onAllowAppDirect(conn)}
+                        className="rounded-tf-md bg-tf-green/20 px-2.5 py-1.5 text-[11px] font-bold text-tf-green transition hover:bg-tf-green/30"
+                      >
+                        {t('troubleshoot.modal.allow_app_direct')}
+                      </button>
+                    )}
                     {target && (
                       <button
                         type="button"
                         onClick={() => onAllowSiteDirect(conn)}
+                        title={
+                          unidentified ? t('programs.unidentified.explain') : undefined
+                        }
                         className="tf-surface flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-tf-primary hover:border-tf-green hover:text-tf-green"
                       >
                         <Globe className="h-3 w-3" />
-                        {t('troubleshoot.modal.allow_site_direct')}
+                        {unidentified
+                          ? t('programs.unidentified.allow_address')
+                          : t('troubleshoot.modal.allow_site_direct')}
                       </button>
                     )}
                   </div>

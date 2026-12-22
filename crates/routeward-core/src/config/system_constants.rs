@@ -51,10 +51,17 @@ pub struct IpcConstants {
     /// How often the daemon sweeps expired temporary rules, whatever the engine state.
     #[serde(default = "default_rule_expiry_sweep_interval_ms")]
     pub rule_expiry_sweep_interval_ms: u64,
+    /// Delays before each retry of a failed automatic protection start; one retry per entry.
+    #[serde(default = "default_auto_start_retry_delays_ms")]
+    pub auto_start_retry_delays_ms: Vec<u64>,
 }
 
 fn default_rule_expiry_sweep_interval_ms() -> u64 {
     1000
+}
+
+fn default_auto_start_retry_delays_ms() -> Vec<u64> {
+    vec![2_000, 5_000, 15_000, 30_000, 60_000]
 }
 
 impl IpcConstants {

@@ -290,12 +290,10 @@ describe('unblock options by reason', () => {
     expect(misconfigured.map((o) => o.kind)).toEqual(['openProxy']);
   });
 
-  it('explains without options for QUIC, encrypted DNS, unknown programs and local names', () => {
+  it('explains without options for QUIC, encrypted DNS and local names', () => {
     for (const reason of [
       'quicBlocked',
       'encryptedDnsBlocked',
-      'unknownProcessPolicy',
-      'unknownProcessKillSwitch',
       'localNameGuard'
     ] as BlockReason[]) {
       expect(listUnblockOptions(target({ blockReason: reason }), ctx([]))).toEqual([]);
@@ -549,5 +547,41 @@ describe('proxy rules an exception would outrank', () => {
       bare
     )!;
     expect(findOutrankedProxyRules(plan, bare.rules)).toEqual([]);
+  });
+});
+
+describe('unidentified programs', () => {
+  const unknown = (destination: string, blockReason: BlockReason) =>
+    target({ processName: 'unknown', processPath: 'unknown', destination, blockReason });
+
+  it('offers only to allow the address for both unknown program reasons', () => {
+    for (const reason of ['unknownProcessPolicy', 'unknownProcessKillSwitch'] as BlockReason[]) {
+      const options = listUnblockOptions(unknown('203.0.113.7', reason), ctx([]));
+      expect(options.map((o) => [o.kind, o.route, o.immediate])).toEqual([
+        ['exceptionSite', 'direct', false]
+      ]);
+      expect(options[0].descKey).toBe('unblock.option.allow_address.desc_public');
+      expect(options[0].supportsDuration).toBe(true);
+    }
+  });
+
+  it('applies a local address at once and writes a destination-only rule', () => {
+    const subject = unknown('192.168.1.20', 'unknownProcessPolicy');
+    const [option] = listUnblockOptions(subject, ctx([]));
+    expect(option.immediate).toBe(true);
+    const plan = buildUnblockPlan(subject, option, 'always', ctx([]));
+    expect(plan?.upserts[0]).toMatchObject({
+      processPatterns: [],
+      domainPatterns: [],
+      ipCidrs: ['192.168.1.20/32']
+    });
+  });
+
+  it('keeps no program-level option for any other reason', () => {
+    for (const reason of ['defaultPolicyBlock', 'killSwitchProxyUnreachable'] as BlockReason[]) {
+      const kinds = listUnblockOptions(unknown('203.0.113.7', reason), ctx([])).map((o) => o.kind);
+      expect(kinds).not.toContain('exceptionApp');
+      expect(kinds).not.toContain('exceptionAppSite');
+    }
   });
 });

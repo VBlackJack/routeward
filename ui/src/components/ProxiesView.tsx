@@ -43,6 +43,8 @@ import { ModalContainer } from './ModalContainer';
 import { ConfirmDeleteButton } from './ConfirmDeleteButton';
 import { ExperienceMode } from './QuickSetupWizardModal';
 import { UI_CONFIG } from '../config/constants';
+import { formatRelativeAge } from '../services/format';
+import type { ProxyCheck } from '../services/protectionHealth';
 import { generateClientId, routewardClient } from '../services/ipc';
 import {
   ProxyEndpointFields,
@@ -69,6 +71,8 @@ interface ProxiesViewProps {
   rules?: RoutingRule[];
   /** Ids of proxies whose last connection test failed (the daemon keeps no failure flag). */
   unreachableProxyIds?: string[];
+  /** Dated evidence per proxy; absent with a daemon that reports none. */
+  proxyChecks?: Record<string, { check: ProxyCheck; checkedAtEpochMs: number | null }>;
   experienceMode?: ExperienceMode;
   onDetectExistingProxies?: () => Promise<DetectedProxyCandidate[]>;
   onTestProxy: (id: string) => Promise<void>;
@@ -101,6 +105,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
   chains,
   rules = [],
   unreachableProxyIds = [],
+  proxyChecks,
   experienceMode = 'expert',
   onDetectExistingProxies,
   onTestProxy,
@@ -115,7 +120,7 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
   onSetPrimaryProxy,
   onPasteFromClipboard
 }) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const enabledProxies = proxies.filter((p) => p.enabled);
   const primaryProxyId = enabledProxies[0]?.id ?? null;
   // Only the chain this screen created is managed here: an Expert chain is never adopted.
@@ -749,17 +754,35 @@ export const ProxiesView: React.FC<ProxiesViewProps> = ({
                       {t('proxies.card.badge.password_set')}
                     </span>
                   )}
-                  {proxy.lastLatencyMs !== null ? (
-                    <span className="rounded bg-tf-green/20 px-2 py-0.5 font-mono font-bold text-tf-green">
-                      {experienceMode === 'simple'
-                        ? t('proxies.simple.status_ok')
-                        : `${proxy.lastLatencyMs} ms`}
-                    </span>
-                  ) : unreachableProxyIds.includes(proxy.id) ? (
+                  {unreachableProxyIds.includes(proxy.id) ? (
                     <span className="rounded bg-tf-red/20 px-2 py-0.5 font-semibold text-tf-primary">
                       {experienceMode === 'simple'
                         ? t('proxies.simple.status_unreachable')
                         : t('proxies.card.badge.unreachable')}
+                    </span>
+                  ) : (
+                      proxyChecks
+                        ? proxyChecks[proxy.id]?.check === 'fresh_ok'
+                        : proxy.lastLatencyMs !== null
+                    ) ? (
+                    <span className="rounded bg-tf-green/20 px-2 py-0.5 font-mono font-bold text-tf-green">
+                      {experienceMode === 'simple' || proxy.lastLatencyMs === null
+                        ? t('proxies.simple.status_ok')
+                        : `${proxy.lastLatencyMs} ms`}
+                    </span>
+                  ) : proxyChecks?.[proxy.id]?.check === 'stale_ok' ? (
+                    <span className="rounded bg-tf-surface-alt px-2 py-0.5 text-tf-secondary">
+                      {t('dashboard.simple.proxy_status_last_ok', {
+                        age: formatRelativeAge(
+                          proxyChecks[proxy.id].checkedAtEpochMs ?? Date.now(),
+                          i18n.language,
+                          Date.now()
+                        )
+                      })}
+                    </span>
+                  ) : proxyChecks?.[proxy.id]?.check === 'stale_down' ? (
+                    <span className="rounded bg-tf-surface-alt px-2 py-0.5 text-tf-secondary">
+                      {t('dashboard.simple.proxy_status_not_recent')}
                     </span>
                   ) : (
                     <span className="rounded bg-tf-surface-alt px-2 py-0.5 text-tf-secondary">
