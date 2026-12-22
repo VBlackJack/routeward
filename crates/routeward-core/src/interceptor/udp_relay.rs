@@ -42,6 +42,10 @@ use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
 use uuid::Uuid;
 
+const DIRECT_UDP_FAILED_WARN_KEY: &str = "udp_direct_exchange_failed";
+const RAW_REPLY_V4_FAILED_WARN_KEY: &str = "udp_raw_reply_v4_failed";
+const RAW_REPLY_V6_FAILED_WARN_KEY: &str = "udp_raw_reply_v6_failed";
+
 /// One relayed UDP datagram, ready to be accounted on its aggregated telemetry flow.
 struct UdpDatagramRecord {
     client_addr: SocketAddr,
@@ -405,6 +409,14 @@ impl RouteWardController {
                 let resp = self
                     .send_and_optional_recv_udp_direct_protected(payload, dst_addr, timeout_dur)
                     .await
+                    .inspect_err(|err| {
+                        // No reply is not an error: it comes back as an empty answer.
+                        self.push_rate_limited_warn(
+                            DIRECT_UDP_FAILED_WARN_KEY,
+                            COMPONENT_ENGINE,
+                            format!("Direct UDP exchange with {dst_addr} failed: {err}"),
+                        );
+                    })
                     .map_err(RouteWardError::Io)?;
                 let measured_latency_ms = direct_start.elapsed().as_millis().max(1) as u64;
                 self.record_udp_datagram_flow(UdpDatagramRecord {
@@ -658,6 +670,22 @@ impl RouteWardController {
         }
     }
 
+    /// Logs a reply that could not be injected back to the client at `destination`.
+    fn warn_on_reply_failure(
+        &self,
+        warn_key: &str,
+        destination: SocketAddr,
+        sent: std::io::Result<usize>,
+    ) {
+        if let Err(err) = sent {
+            self.push_rate_limited_warn(
+                warn_key,
+                COMPONENT_TRANSPARENT,
+                format!("Could not send the UDP reply to {destination}: {err}"),
+            );
+        }
+    }
+
     pub(super) async fn handle_tproxy_udp_datagram(
         &self,
         payload: &[u8],
@@ -829,20 +857,22 @@ impl RouteWardController {
             if !reply_payload.is_empty() {
                 match (peer_addr, orig_dst) {
                     (SocketAddr::V4(c4), SocketAddr::V4(d4)) => {
-                        let _ = NftablesInterceptor::send_raw_ipv4_udp_packet(
+                        let sent = NftablesInterceptor::send_raw_ipv4_udp_packet(
                             d4,
                             c4,
                             &reply_payload,
                             fwmark,
                         );
+                        self.warn_on_reply_failure(RAW_REPLY_V4_FAILED_WARN_KEY, peer_addr, sent);
                     }
                     (SocketAddr::V6(c6), SocketAddr::V6(d6)) => {
-                        let _ = NftablesInterceptor::send_raw_ipv6_udp_packet(
+                        let sent = NftablesInterceptor::send_raw_ipv6_udp_packet(
                             d6,
                             c6,
                             &reply_payload,
                             fwmark,
                         );
+                        self.warn_on_reply_failure(RAW_REPLY_V6_FAILED_WARN_KEY, peer_addr, sent);
                     }
                     _ => {}
                 }
@@ -988,5 +1018,76 @@ mod tests {
             .await;
         assert!(res.is_err(), "Block policy must reject UDP datagram");
         assert_eq!(controller.telemetry.snapshot().blocked_count, 1);
+    }
+
+    /// Direct-everything controller with its log directory.
+    fn direct_controller() -> (RouteWardController, std::path::PathBuf) {
+        let mut profile = ProfileConfig::load_embedded_default().expect("ProfileConfig");
+        profile.default_action = RuleAction::Direct;
+        profile.rules.clear();
+        let dir = std::env::temp_dir().join(format!("routeward_udp_warn_{}", Uuid::new_v4()));
+        let constants = SystemConstants::load_embedded().expect("SystemConstants");
+        let controller =
+            RouteWardController::new_with_log_dir(constants, profile, "en", dir.clone());
+        (controller, dir)
+    }
+
+    fn warnings(controller: &RouteWardController, needle: &str) -> usize {
+        controller
+            .telemetry
+            .list_logs()
+            .iter()
+            .filter(|l| l.level == LogLevel::Warn && l.message.contains(needle))
+            .count()
+    }
+
+    #[tokio::test]
+    async fn a_direct_udp_send_error_warns_and_a_silent_target_does_not() {
+        let (controller, dir) = direct_controller();
+        let silent = UdpSocket::bind("127.0.0.1:0").await.expect("bind");
+        let port = silent.local_addr().expect("addr").port();
+        let client = SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 2, 15)), 50124);
+        let target = Socks5UdpTarget::Ipv4(std::net::Ipv4Addr::LOCALHOST, port);
+        let send = |payload: Vec<u8>| {
+            let controller = controller.clone();
+            let target = target.clone();
+            async move {
+                controller
+                    .forward_udp_datagram(
+                        client,
+                        "game.exe",
+                        Some("C:\\game.exe"),
+                        77,
+                        &target,
+                        &payload,
+                    )
+                    .await
+            }
+        };
+
+        let unanswered = send(b"abcd".to_vec()).await.expect("no reply");
+        assert!(unanswered.is_empty());
+        assert_eq!(warnings(&controller, "Direct UDP exchange"), 0);
+
+        // Larger than any UDP datagram: the send itself fails.
+        assert!(send(vec![0; 70_000]).await.is_err());
+        let needle = format!("Direct UDP exchange with 127.0.0.1:{port} failed");
+        assert_eq!(warnings(&controller, &needle), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_reply_injection_warns_with_its_destination() {
+        let (controller, dir) = direct_controller();
+        let client: SocketAddr = "10.0.2.15:50125".parse().expect("address");
+        controller.warn_on_reply_failure(RAW_REPLY_V4_FAILED_WARN_KEY, client, Ok(4));
+        assert_eq!(warnings(&controller, "UDP reply"), 0);
+        let failure = Err(std::io::Error::other("raw socket refused"));
+        controller.warn_on_reply_failure(RAW_REPLY_V4_FAILED_WARN_KEY, client, failure);
+        assert_eq!(
+            warnings(&controller, "to 10.0.2.15:50125: raw socket refused"),
+            1
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

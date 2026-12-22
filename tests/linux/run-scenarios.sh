@@ -874,8 +874,10 @@ wait_for_ipc_socket
 "${BIN}" ctl start >/dev/null
 wait_for_nft_table
 
-DNS_M_A=$(python3 /workspace/tests/linux/mock_servers.py --dns-query "${TARGET_IP}" "app.routeward.test" 1)
-DNS_M_AAAA=$(python3 /workspace/tests/linux/mock_servers.py --dns-query "${TARGET_IP}" "app.routeward.test" 28)
+DNS_M_A_EXIT=0
+DNS_M_A=$(python3 /workspace/tests/linux/mock_servers.py --dns-query "${TARGET_IP}" "app.routeward.test" 1) || DNS_M_A_EXIT=$?
+DNS_M_AAAA_EXIT=0
+DNS_M_AAAA=$(python3 /workspace/tests/linux/mock_servers.py --dns-query "${TARGET_IP}" "app.routeward.test" 28) || DNS_M_AAAA_EXIT=$?
 
 RESP_M=$(env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u all_proxy \
     curl --noproxy "" -sS --max-time 5 "http://app.routeward.test:${TARGET_PORT}/scenario-m")
@@ -883,7 +885,8 @@ wait_until 10 "${POLL_INTERVAL}" ctl_output_matches fake-ips '"domain": "app.rou
 FAKE_IPS_M=$("${BIN}" ctl fake-ips)
 LOGS_M=$("${BIN}" ctl logs)
 
-if echo "${DNS_M_A}" | grep -Eq "RCODE=0 ANCOUNT=1 IP=198\.1[89]\.[0-9]+\.[0-9]+ TTL=5" \
+if [[ "${DNS_M_A_EXIT}" -eq 0 ]] && [[ "${DNS_M_AAAA_EXIT}" -eq 0 ]] \
+    && echo "${DNS_M_A}" | grep -Eq "RCODE=0 ANCOUNT=1 IP=198\.1[89]\.[0-9]+\.[0-9]+ TTL=5" \
     && echo "${DNS_M_AAAA}" | grep -q "RCODE=0 ANCOUNT=0" \
     && [[ "${RESP_M}" == "ROUTEWARD_OK" ]] \
     && grep -q "CONNECT app.routeward.test:${TARGET_PORT}" "${SOCKS_LOG}" \
@@ -898,6 +901,7 @@ else
     cat "${SOCKS_LOG}" 2>/dev/null || true
     echo "FAKE_IPS_M=${FAKE_IPS_M}"
     echo "LOGS_M=${LOGS_M}"
+    echo "DNS_M_A_EXIT=${DNS_M_A_EXIT} DNS_M_AAAA_EXIT=${DNS_M_AAAA_EXIT}"
     kill -TERM "${DAEMON_M_PID}" 2>/dev/null || true
     exit 1
 fi
@@ -907,9 +911,11 @@ fi
 #               target DNS server without Fake-IP and without hitting SOCKS5
 # ---------------------------------------------------------------------------
 rm -f "${SOCKS_LOG}" /tmp/dns_hits.log
-DNS_O=$(python3 /workspace/tests/linux/mock_servers.py --dns-query "${TARGET_IP}" "dc01.corp.contoso.com" 1)
+DNS_O_EXIT=0
+DNS_O=$(python3 /workspace/tests/linux/mock_servers.py --dns-query "${TARGET_IP}" "dc01.corp.contoso.com" 1) || DNS_O_EXIT=$?
 
-if echo "${DNS_O}" | grep -q "RCODE=0 ANCOUNT=1 IP=${TARGET_IP}" \
+if [[ "${DNS_O_EXIT}" -eq 0 ]] \
+    && echo "${DNS_O}" | grep -q "RCODE=0 ANCOUNT=1 IP=${TARGET_IP}" \
     && grep -q "dc01.corp.contoso.com 1" /tmp/dns_hits.log \
     && [[ ! -s "${SOCKS_LOG}" ]]; then
     echo "[PASS] Scenario (o): Bypassed AD domain dc01.corp.contoso.com resolved directly (${DNS_O}) without Fake-IP or SOCKS5"
@@ -918,6 +924,8 @@ else
     echo "DNS_O=${DNS_O}"
     cat /tmp/dns_hits.log 2>/dev/null || true
     cat "${SOCKS_LOG}" 2>/dev/null || true
+    echo "DNS_O_EXIT=${DNS_O_EXIT}"
+    "${BIN}" ctl logs | tail -n 40 || true
     kill -TERM "${DAEMON_M_PID}" 2>/dev/null || true
     exit 1
 fi
@@ -927,10 +935,14 @@ fi
 #               outbound port 853 (TCP & UDP) blocked, and IPv6 DNS (53 UDP/TCP)
 #               intercepted into RouteWard Fake-IP DNS engine
 # ---------------------------------------------------------------------------
-DNS_P_CANARY=$(python3 /workspace/tests/linux/mock_servers.py --dns-query "${TARGET_IP}" "use-application-dns.net" 1)
-DNS_P_V6_UDP_A=$(python3 /workspace/tests/linux/mock_servers.py --dns-query "${TARGET_IPV6}" "v6udp.routeward.test" 1)
-DNS_P_V6_UDP_AAAA=$(python3 /workspace/tests/linux/mock_servers.py --dns-query "${TARGET_IPV6}" "v6udp.routeward.test" 28)
-DNS_P_V6_TCP_A=$(python3 /workspace/tests/linux/mock_servers.py --dns-tcp-query "${TARGET_IPV6}" "v6tcp.routeward.test" 1)
+DNS_P_CANARY_EXIT=0
+DNS_P_CANARY=$(python3 /workspace/tests/linux/mock_servers.py --dns-query "${TARGET_IP}" "use-application-dns.net" 1) || DNS_P_CANARY_EXIT=$?
+DNS_P_V6_UDP_A_EXIT=0
+DNS_P_V6_UDP_A=$(python3 /workspace/tests/linux/mock_servers.py --dns-query "${TARGET_IPV6}" "v6udp.routeward.test" 1) || DNS_P_V6_UDP_A_EXIT=$?
+DNS_P_V6_UDP_AAAA_EXIT=0
+DNS_P_V6_UDP_AAAA=$(python3 /workspace/tests/linux/mock_servers.py --dns-query "${TARGET_IPV6}" "v6udp.routeward.test" 28) || DNS_P_V6_UDP_AAAA_EXIT=$?
+DNS_P_V6_TCP_A_EXIT=0
+DNS_P_V6_TCP_A=$(python3 /workspace/tests/linux/mock_servers.py --dns-tcp-query "${TARGET_IPV6}" "v6tcp.routeward.test" 1) || DNS_P_V6_TCP_A_EXIT=$?
 NFT_IP4_P=$(nft list table ip routeward)
 NFT_IP6_P=$(nft list table ip6 routeward)
 
@@ -943,7 +955,8 @@ set -e
 wait_until 10 "${POLL_INTERVAL}" ctl_output_matches logs 'Blocked encrypted DNS bypass \(DoT TCP port 853\)' || true
 LOGS_P=$("${BIN}" ctl logs)
 
-if echo "${DNS_P_CANARY}" | grep -q "RCODE=3 ANCOUNT=0" \
+if [[ "${DNS_P_CANARY_EXIT}" -eq 0 ]] && [[ "${DNS_P_V6_UDP_A_EXIT}" -eq 0 ]] && [[ "${DNS_P_V6_UDP_AAAA_EXIT}" -eq 0 ]] && [[ "${DNS_P_V6_TCP_A_EXIT}" -eq 0 ]] \
+    && echo "${DNS_P_CANARY}" | grep -q "RCODE=3 ANCOUNT=0" \
     && echo "${DNS_P_V6_UDP_A}" | grep -q "RCODE=0 ANCOUNT=1 IP=198.18." \
     && echo "${DNS_P_V6_UDP_AAAA}" | grep -q "RCODE=0 ANCOUNT=0" \
     && echo "${DNS_P_V6_TCP_A}" | grep -q "RCODE=0 ANCOUNT=1 IP=198.18." \
@@ -966,6 +979,7 @@ else
     echo "NFT_IP4_P=${NFT_IP4_P}"
     echo "NFT_IP6_P=${NFT_IP6_P}"
     echo "LOGS_P=${LOGS_P}"
+    echo "DNS_P_CANARY_EXIT=${DNS_P_CANARY_EXIT} DNS_P_V6_UDP_A_EXIT=${DNS_P_V6_UDP_A_EXIT} DNS_P_V6_UDP_AAAA_EXIT=${DNS_P_V6_UDP_AAAA_EXIT} DNS_P_V6_TCP_A_EXIT=${DNS_P_V6_TCP_A_EXIT}"
     kill -TERM "${DAEMON_M_PID}" 2>/dev/null || true
     exit 1
 fi
@@ -988,9 +1002,11 @@ wait_for_ipc_socket
 "${BIN}" ctl start >/dev/null
 wait_for_nft_table
 
-DNS_N=$(python3 /workspace/tests/linux/mock_servers.py --dns-query "${TARGET_IP}" "real.routeward.test" 1)
+DNS_N_EXIT=0
+DNS_N=$(python3 /workspace/tests/linux/mock_servers.py --dns-query "${TARGET_IP}" "real.routeward.test" 1) || DNS_N_EXIT=$?
 
-if echo "${DNS_N}" | grep -q "RCODE=0 ANCOUNT=1 IP=${TARGET_IP}" \
+if [[ "${DNS_N_EXIT}" -eq 0 ]] \
+    && echo "${DNS_N}" | grep -q "RCODE=0 ANCOUNT=1 IP=${TARGET_IP}" \
     && grep -q "CONNECT ${TARGET_IP}:53" "${SOCKS_LOG}" \
     && grep -q "^TCP .* real.routeward.test 1" /tmp/dns_hits.log \
     && ! grep -q "^UDP " /tmp/dns_hits.log; then
@@ -1000,6 +1016,8 @@ else
     echo "DNS_N=${DNS_N}"
     cat "${SOCKS_LOG}" 2>/dev/null || true
     cat /tmp/dns_hits.log 2>/dev/null || true
+    echo "DNS_N_EXIT=${DNS_N_EXIT}"
+    "${BIN}" ctl logs | tail -n 40 || true
     kill -TERM "${DAEMON_N_PID}" 2>/dev/null || true
     exit 1
 fi
@@ -1014,9 +1032,11 @@ wait_until 2 "${POLL_INTERVAL}" nft_tables_absent "ip routeward" "ip6 routeward"
 wait_until 15 "${POLL_INTERVAL}" watchdog_gone || true
 
 rm -f /tmp/dns_hits.log
-DNS_Q=$(python3 /workspace/tests/linux/mock_servers.py --dns-query "${TARGET_IP}" "after-kill9.routeward.test" 1)
+DNS_Q_EXIT=0
+DNS_Q=$(python3 /workspace/tests/linux/mock_servers.py --dns-query "${TARGET_IP}" "after-kill9.routeward.test" 1) || DNS_Q_EXIT=$?
 
-if ! nft list table ip routeward >/dev/null 2>&1 \
+if [[ "${DNS_Q_EXIT}" -eq 0 ]] \
+    && ! nft list table ip routeward >/dev/null 2>&1 \
     && ! nft list table ip6 routeward >/dev/null 2>&1 \
     && echo "${DNS_Q}" | grep -q "RCODE=0 ANCOUNT=1 IP=${TARGET_IP}" \
     && grep -q "^UDP " /tmp/dns_hits.log; then
@@ -1025,6 +1045,8 @@ else
     echo "[FAIL] Scenario (q)"
     echo "DNS_Q=${DNS_Q}"
     cat /tmp/dns_hits.log 2>/dev/null || true
+    echo "DNS_Q_EXIT=${DNS_Q_EXIT}"
+    tail -n 40 /tmp/rw_daemon_n.out 2>/dev/null || true
     exit 1
 fi
 
@@ -1051,9 +1073,11 @@ wait_for_ipc_socket
 wait_for_nft_table
 
 rm -f /tmp/dns_hits.log "${SOCKS_LOG}"
-DNS_R=$(python3 /workspace/tests/linux/mock_servers.py --dns-query "${SILENT_INTERNAL_DNS}" "dc01.corp.contoso.com" 1)
+DNS_R_EXIT=0
+DNS_R=$(python3 /workspace/tests/linux/mock_servers.py --dns-query "${SILENT_INTERNAL_DNS}" "dc01.corp.contoso.com" 1) || DNS_R_EXIT=$?
 
-if echo "${DNS_R}" | grep -q "RCODE=2 ANCOUNT=0" \
+if [[ "${DNS_R_EXIT}" -eq 0 ]] \
+    && echo "${DNS_R}" | grep -q "RCODE=2 ANCOUNT=0" \
     && [[ ! -s /tmp/dns_hits.log ]] \
     && [[ ! -s "${SOCKS_LOG}" ]]; then
     echo "[PASS] Scenario (r): AD bypass domain with silent internal DNS returned SERVFAIL (${DNS_R}) with 0 queries to public upstreamDns"
@@ -1062,6 +1086,8 @@ else
     echo "DNS_R=${DNS_R}"
     cat /tmp/dns_hits.log 2>/dev/null || true
     cat "${SOCKS_LOG}" 2>/dev/null || true
+    echo "DNS_R_EXIT=${DNS_R_EXIT}"
+    "${BIN}" ctl logs | tail -n 40 || true
     kill -TERM "${DAEMON_R_PID}" 2>/dev/null || true
     exit 1
 fi
@@ -1074,11 +1100,13 @@ fi
 echo "nameserver ${TARGET_IP}" > /etc/resolv.conf
 rm -f /run/systemd/resolve/resolv.conf "${SOCKS_LOG}" /tmp/https_443_hits.log
 
-RESP_S=$(python3 /workspace/tests/linux/mock_servers.py --tls-sni-probe "${TARGET_IP}" "sni.routeward.test")
+RESP_S_EXIT=0
+RESP_S=$(python3 /workspace/tests/linux/mock_servers.py --tls-sni-probe "${TARGET_IP}" "sni.routeward.test") || RESP_S_EXIT=$?
 wait_until 10 "${POLL_INTERVAL}" file_matches "${SOCKS_LOG}" 'CONNECT sni\.routeward\.test:443' || true
 wait_until 10 "${POLL_INTERVAL}" file_matches /tmp/https_443_hits.log '^TLS_443 ' || true
 
-if [[ "${RESP_S}" == "HTTPS_SNI_OK" ]] \
+if [[ "${RESP_S_EXIT}" -eq 0 ]] \
+    && [[ "${RESP_S}" == "HTTPS_SNI_OK" ]] \
     && grep -q "CONNECT sni.routeward.test:443" "${SOCKS_LOG}" \
     && grep -q "^TLS_443 " /tmp/https_443_hits.log; then
     echo "[PASS] Scenario (s): HTTPS connection to literal IP ${TARGET_IP}:443 with SNI sni.routeward.test routed via SOCKS5 (${RESP_S})"
@@ -1087,6 +1115,8 @@ else
     echo "RESP_S=${RESP_S}"
     cat "${SOCKS_LOG}" 2>/dev/null || true
     cat /tmp/https_443_hits.log 2>/dev/null || true
+    echo "RESP_S_EXIT=${RESP_S_EXIT}"
+    "${BIN}" ctl logs | tail -n 40 || true
     kill -TERM "${DAEMON_R_PID}" 2>/dev/null || true
     exit 1
 fi
@@ -1198,13 +1228,16 @@ wait_for_ipc_socket
 "${BIN}" ctl start >/dev/null
 wait_for_nft_table
 
-DNS_U_OUT=$(python3 /workspace/tests/linux/mock_servers.py --dns-query "${TARGET_IP}" "udp.routeward.test" 1)
+DNS_U_EXIT=0
+DNS_U_OUT=$(python3 /workspace/tests/linux/mock_servers.py --dns-query "${TARGET_IP}" "udp.routeward.test" 1) || DNS_U_EXIT=$?
 FAKE_IP_U=$(echo "${DNS_U_OUT}" | sed -n 's/.*IP=\([0-9.]*\) .*/\1/p')
 
-UDP_U_RESP=$(python3 /workspace/tests/linux/mock_servers.py --socks5-udp-exchange 10808 "${FAKE_IP_U}" 19999 "hello-udp-42a")
+UDP_U_EXIT=0
+UDP_U_RESP=$(python3 /workspace/tests/linux/mock_servers.py --socks5-udp-exchange 10808 "${FAKE_IP_U}" 19999 "hello-udp-42a") || UDP_U_EXIT=$?
 STATS_U=$(cat /tmp/udp_srv_u.json 2>/dev/null || echo "{}")
 
-if [[ "${UDP_U_RESP}" == "UDP_OK BODY=UDP_ECHO_OK:hello-udp-42a" ]] \
+if [[ "${DNS_U_EXIT}" -eq 0 ]] && [[ "${UDP_U_EXIT}" -eq 0 ]] \
+    && [[ "${UDP_U_RESP}" == "UDP_OK BODY=UDP_ECHO_OK:hello-udp-42a" ]] \
     && echo "${STATS_U}" | grep -q '"udp_associate_requests":1' \
     && echo "${STATS_U}" | grep -q '"udp_datagrams_relayed":1' \
     && echo "${STATS_U}" | grep -q '"udp_echo_received":1' \
@@ -1215,6 +1248,8 @@ else
     echo "DNS_U_OUT=${DNS_U_OUT} FAKE_IP_U=${FAKE_IP_U}"
     echo "UDP_U_RESP=${UDP_U_RESP}"
     echo "STATS_U=${STATS_U}"
+    echo "DNS_U_EXIT=${DNS_U_EXIT} UDP_U_EXIT=${UDP_U_EXIT}"
+    "${BIN}" ctl logs | tail -n 40 || true
     kill -TERM "${DAEMON_U_PID}" "${UDP_SRV_U_PID}" 2>/dev/null || true
     exit 1
 fi
@@ -1280,7 +1315,8 @@ wait "${UDP_SRV_V_PID}" 2>/dev/null || true
 # ---------------------------------------------------------------------------
 rm -f /tmp/udp_443_hits.log /tmp/llmnr_5355_hits.log
 
-QUIC_W_OUT=$(python3 /workspace/tests/linux/mock_servers.py --quic-udp-probe "${TARGET_IP}" 443)
+QUIC_W_EXIT=0
+QUIC_W_OUT=$(python3 /workspace/tests/linux/mock_servers.py --quic-udp-probe "${TARGET_IP}" 443) || QUIC_W_EXIT=$?
 python3 /workspace/tests/linux/mock_servers.py --llmnr-query "${TARGET_IP}" "public.leak.example.com" >/dev/null
 python3 /workspace/tests/linux/mock_servers.py --llmnr-query "${TARGET_IP}" "fileserver" >/dev/null
 wait_until 10 "${POLL_INTERVAL}" ctl_output_matches logs 'Blocked public FQDN .*public\.leak\.example\.com.* on local name resolution protocol' || true
@@ -1288,7 +1324,8 @@ wait_until 10 "${POLL_INTERVAL}" file_matches /tmp/llmnr_5355_hits.log 'LLMNR_53
 
 LOGS_W=$("${BIN}" ctl logs)
 
-if echo "${QUIC_W_OUT}" | grep -Eq "QUIC_(REJECTED|ERROR) ERR=(ConnectionRefusedError|PermissionError:1)" \
+if [[ "${QUIC_W_EXIT}" -eq 0 ]] \
+    && echo "${QUIC_W_OUT}" | grep -Eq "QUIC_(REJECTED|ERROR) ERR=(ConnectionRefusedError|PermissionError:1)" \
     && [[ ! -s /tmp/udp_443_hits.log ]] \
     && grep -q "LLMNR_5355 .* fileserver" /tmp/llmnr_5355_hits.log \
     && ! grep -q "public.leak.example.com" /tmp/llmnr_5355_hits.log \
@@ -1300,6 +1337,7 @@ else
     cat /tmp/udp_443_hits.log 2>/dev/null || true
     cat /tmp/llmnr_5355_hits.log 2>/dev/null || true
     echo "LOGS_W=${LOGS_W}"
+    echo "QUIC_W_EXIT=${QUIC_W_EXIT}"
     kill -TERM "${DAEMON_U_PID}" 2>/dev/null || true
     exit 1
 fi
@@ -1414,10 +1452,12 @@ wait_for_ipc_socket
 "${BIN}" ctl start >/dev/null
 wait_for_nft_table
 
-UDP_Y_OUT=$(python3 /workspace/tests/linux/mock_servers.py --transparent-udp-send "${TARGET_IP}" 19999 "transparent-y")
+UDP_Y_EXIT=0
+UDP_Y_OUT=$(python3 /workspace/tests/linux/mock_servers.py --transparent-udp-send "${TARGET_IP}" 19999 "transparent-y") || UDP_Y_EXIT=$?
 STATS_Y=$(cat /tmp/udp_srv_y.json 2>/dev/null || echo "{}")
 
-if [[ "${UDP_Y_OUT}" == "TRANSPARENT_UDP_OK FROM=${TARGET_IP}:19999 BODY=UDP_ECHO_OK:transparent-y" ]] \
+if [[ "${UDP_Y_EXIT}" -eq 0 ]] \
+    && [[ "${UDP_Y_OUT}" == "TRANSPARENT_UDP_OK FROM=${TARGET_IP}:19999 BODY=UDP_ECHO_OK:transparent-y" ]] \
     && echo "${STATS_Y}" | grep -q '"udp_associate_requests":1' \
     && echo "${STATS_Y}" | grep -q '"udp_datagrams_relayed":1' \
     && echo "${STATS_Y}" | grep -q '"udp_echo_received":1'; then
@@ -1427,6 +1467,7 @@ else
     echo "UDP_Y_OUT=${UDP_Y_OUT}"
     echo "STATS_Y=${STATS_Y}"
     "${BIN}" ctl logs || true
+    echo "UDP_Y_EXIT=${UDP_Y_EXIT}"
     kill -TERM "${DAEMON_Y_PID}" "${UDP_SRV_Y_PID}" 2>/dev/null || true
     exit 1
 fi
@@ -1436,13 +1477,16 @@ fi
 #               domain name (ATYP=0x03) to the SOCKS5 proxy and replies from
 #               the Fake-IP
 # ---------------------------------------------------------------------------
-DNS_Z_OUT=$(python3 /workspace/tests/linux/mock_servers.py --dns-query "${TARGET_IP}" "udp-tproxy.routeward.test" 1)
+DNS_Z_EXIT=0
+DNS_Z_OUT=$(python3 /workspace/tests/linux/mock_servers.py --dns-query "${TARGET_IP}" "udp-tproxy.routeward.test" 1) || DNS_Z_EXIT=$?
 FAKE_IP_Z=$(echo "${DNS_Z_OUT}" | sed -n 's/.*IP=\([0-9.]*\) .*/\1/p')
 
-UDP_Z_OUT=$(python3 /workspace/tests/linux/mock_servers.py --transparent-udp-send "${FAKE_IP_Z}" 19999 "fakeip-tproxy-z")
+UDP_Z_EXIT=0
+UDP_Z_OUT=$(python3 /workspace/tests/linux/mock_servers.py --transparent-udp-send "${FAKE_IP_Z}" 19999 "fakeip-tproxy-z") || UDP_Z_EXIT=$?
 STATS_Z=$(cat /tmp/udp_srv_y.json 2>/dev/null || echo "{}")
 
-if [[ "${UDP_Z_OUT}" == "TRANSPARENT_UDP_OK FROM=${FAKE_IP_Z}:19999 BODY=UDP_ECHO_OK:fakeip-tproxy-z" ]] \
+if [[ "${DNS_Z_EXIT}" -eq 0 ]] && [[ "${UDP_Z_EXIT}" -eq 0 ]] \
+    && [[ "${UDP_Z_OUT}" == "TRANSPARENT_UDP_OK FROM=${FAKE_IP_Z}:19999 BODY=UDP_ECHO_OK:fakeip-tproxy-z" ]] \
     && echo "${STATS_Z}" | grep -q '"udp_datagrams_relayed":2' \
     && echo "${STATS_Z}" | grep -q '"last_udp_target":"Domain(udp-tproxy.routeward.test:19999)"'; then
     echo "[PASS] Scenario (z): Transparent UDP to Fake-IP ${FAKE_IP_Z}:19999 transmitted ATYP=0x03 Domain(udp-tproxy.routeward.test:19999) and replied from Fake-IP"
@@ -1452,6 +1496,7 @@ else
     echo "UDP_Z_OUT=${UDP_Z_OUT}"
     echo "STATS_Z=${STATS_Z}"
     "${BIN}" ctl logs || true
+    echo "DNS_Z_EXIT=${DNS_Z_EXIT} UDP_Z_EXIT=${UDP_Z_EXIT}"
     kill -TERM "${DAEMON_Y_PID}" "${UDP_SRV_Y_PID}" 2>/dev/null || true
     exit 1
 fi
@@ -1461,10 +1506,12 @@ fi
 #                two different rules (Proxy port 19999 vs Direct port 19990)
 # ---------------------------------------------------------------------------
 rm -f /tmp/udp_direct_hits.log
-DUAL_AA_OUT=$(python3 /workspace/tests/linux/mock_servers.py --transparent-udp-dual-send "${TARGET_IP}" 19999 "${TARGET_IP}" 19990 "dual-42b")
+DUAL_AA_EXIT=0
+DUAL_AA_OUT=$(python3 /workspace/tests/linux/mock_servers.py --transparent-udp-dual-send "${TARGET_IP}" 19999 "${TARGET_IP}" 19990 "dual-42b") || DUAL_AA_EXIT=$?
 STATS_AA=$(cat /tmp/udp_srv_y.json 2>/dev/null || echo "{}")
 
-if echo "${DUAL_AA_OUT}" | grep -q "R1=${TARGET_IP}:19999:UDP_ECHO_OK:dual-42b-via-proxy" \
+if [[ "${DUAL_AA_EXIT}" -eq 0 ]] \
+    && echo "${DUAL_AA_OUT}" | grep -q "R1=${TARGET_IP}:19999:UDP_ECHO_OK:dual-42b-via-proxy" \
     && echo "${DUAL_AA_OUT}" | grep -q "R2=${TARGET_IP}:19990:DIRECT_ECHO_OK:dual-42b-via-direct" \
     && echo "${STATS_AA}" | grep -q '"udp_datagrams_relayed":3' \
     && grep -q "dual-42b-via-direct" /tmp/udp_direct_hits.log; then
@@ -1475,6 +1522,7 @@ else
     echo "STATS_AA=${STATS_AA}"
     cat /tmp/udp_direct_hits.log 2>/dev/null || true
     "${BIN}" ctl logs || true
+    echo "DUAL_AA_EXIT=${DUAL_AA_EXIT}"
     kill -TERM "${DAEMON_Y_PID}" "${UDP_SRV_Y_PID}" 2>/dev/null || true
     exit 1
 fi
@@ -1484,7 +1532,8 @@ fi
 #                forwarded via TPROXY preserving client source port
 # ---------------------------------------------------------------------------
 rm -f /tmp/llmnr_5355_hits.log
-LLMNR_AB_OUT=$(python3 /workspace/tests/linux/mock_servers.py --llmnr-query "${TARGET_IP}" "fileserver")
+LLMNR_AB_EXIT=0
+LLMNR_AB_OUT=$(python3 /workspace/tests/linux/mock_servers.py --llmnr-query "${TARGET_IP}" "fileserver") || LLMNR_AB_EXIT=$?
 LLMNR_AB_PORT=$(echo "${LLMNR_AB_OUT}" | sed -n 's/.*SRC_PORT=\([0-9]*\).*/\1/p')
 wait_until 10 "${POLL_INTERVAL}" ctl_output_matches logs 'Routed UDP .*python3(\.[0-9]+)?.*-> 10\.200\.1\.1:19990 .*via DIRECT' || true
 wait_until 10 "${POLL_INTERVAL}" file_matches /tmp/llmnr_5355_hits.log "LLMNR_5355 .*:.*${LLMNR_AB_PORT} fileserver" || true
@@ -1492,7 +1541,8 @@ wait_until 10 "${POLL_INTERVAL}" file_matches /tmp/llmnr_5355_hits.log "LLMNR_53
 STATE_AB=$("${BIN}" ctl state)
 LOGS_AB=$("${BIN}" ctl logs)
 
-if echo "${LOGS_AB}" | grep -Eq 'Routed UDP .*python3(\.[0-9]+)?.*-> 10\.200\.1\.1:19990 .*via DIRECT' \
+if [[ "${LLMNR_AB_EXIT}" -eq 0 ]] \
+    && echo "${LOGS_AB}" | grep -Eq 'Routed UDP .*python3(\.[0-9]+)?.*-> 10\.200\.1\.1:19990 .*via DIRECT' \
     && echo "${STATE_AB}" | grep -q '"routeLabel": "DIRECT"' \
     && grep -q "LLMNR_5355 .*:.*${LLMNR_AB_PORT} fileserver" /tmp/llmnr_5355_hits.log; then
     echo "[PASS] Scenario (ab): Transparent Direct UDP attributed to python3 and TPROXY LLMNR preserved source port ${LLMNR_AB_PORT}"
@@ -1501,6 +1551,7 @@ else
     echo "LLMNR_AB_OUT=${LLMNR_AB_OUT} LLMNR_AB_PORT=${LLMNR_AB_PORT}"
     cat /tmp/llmnr_5355_hits.log 2>/dev/null || true
     echo "LOGS_AB=${LOGS_AB}"
+    echo "LLMNR_AB_EXIT=${LLMNR_AB_EXIT}"
     kill -TERM "${DAEMON_Y_PID}" "${UDP_SRV_Y_PID}" 2>/dev/null || true
     exit 1
 fi
@@ -1567,9 +1618,11 @@ wait_until 15 "${POLL_INTERVAL}" watchdog_gone || true
 
 RULE_AD=$(ip rule show | grep "10810:" || true)
 ROUTE_AD=$(ip route show table 100 2>/dev/null || true)
-UDP_AD_OUT=$(python3 /workspace/tests/linux/mock_servers.py --transparent-udp-send "${TARGET_IP}" 19990 "after-kill9-42b")
+UDP_AD_EXIT=0
+UDP_AD_OUT=$(python3 /workspace/tests/linux/mock_servers.py --transparent-udp-send "${TARGET_IP}" 19990 "after-kill9-42b") || UDP_AD_EXIT=$?
 
-if ! nft list table ip routeward >/dev/null 2>&1 \
+if [[ "${UDP_AD_EXIT}" -eq 0 ]] \
+    && ! nft list table ip routeward >/dev/null 2>&1 \
     && ! nft list table ip6 routeward >/dev/null 2>&1 \
     && [[ -z "${RULE_AD}" ]] \
     && [[ -z "${ROUTE_AD}" ]] \
@@ -1580,6 +1633,8 @@ else
     echo "RULE_AD=${RULE_AD}"
     echo "ROUTE_AD=${ROUTE_AD}"
     echo "UDP_AD_OUT=${UDP_AD_OUT}"
+    echo "UDP_AD_EXIT=${UDP_AD_EXIT}"
+    tail -n 40 /tmp/rw_daemon_y.out 2>/dev/null || true
     exit 1
 fi
 
@@ -1655,10 +1710,12 @@ wait_for_ipc_socket
 "${BIN}" ctl start >/dev/null
 wait_for_nft_table
 
-DNS_AG_OUT=$(python3 /workspace/tests/linux/mock_servers.py --dns-query "${TARGET_IP}" "direct-fakeip-udp.routeward.test" 1)
+DNS_AG_EXIT=0
+DNS_AG_OUT=$(python3 /workspace/tests/linux/mock_servers.py --dns-query "${TARGET_IP}" "direct-fakeip-udp.routeward.test" 1) || DNS_AG_EXIT=$?
 FAKE_IP_AG=$(echo "${DNS_AG_OUT}" | sed -n 's/.*IP=\([0-9.]*\) .*/\1/p')
 
-UDP_AG_OUT=$(python3 /workspace/tests/linux/mock_servers.py --transparent-udp-send "${FAKE_IP_AG}" 19990 "direct-fakeip-42b1")
+UDP_AG_EXIT=0
+UDP_AG_OUT=$(python3 /workspace/tests/linux/mock_servers.py --transparent-udp-send "${FAKE_IP_AG}" 19990 "direct-fakeip-42b1") || UDP_AG_EXIT=$?
 wait_until 10 "${POLL_INTERVAL}" file_matches /tmp/udp_direct_hits.log 'direct-fakeip-42b1' || true
 wait_until 10 "${POLL_INTERVAL}" ctl_output_matches logs 'direct-fakeip-udp\.routeward\.test' || true
 LOGS_AG=$("${BIN}" ctl logs)
@@ -1666,7 +1723,8 @@ LOGS_AG=$("${BIN}" ctl logs)
 kill -TERM "${DAEMON_AG_PID}" 2>/dev/null || true
 wait "${DAEMON_AG_PID}" 2>/dev/null || true
 
-if [[ "${FAKE_IP_AG}" == 198.18.* || "${FAKE_IP_AG}" == 198.19.* ]] \
+if [[ "${DNS_AG_EXIT}" -eq 0 ]] && [[ "${UDP_AG_EXIT}" -eq 0 ]] \
+    && [[ "${FAKE_IP_AG}" == 198.18.* || "${FAKE_IP_AG}" == 198.19.* ]] \
     && [[ "${UDP_AG_OUT}" == "TRANSPARENT_UDP_OK FROM=${FAKE_IP_AG}:19990 BODY=DIRECT_ECHO_OK:direct-fakeip-42b1" ]] \
     && grep -q "direct-fakeip-42b1" /tmp/udp_direct_hits.log \
     && echo "${LOGS_AG}" | grep -Eq -- "-> ${FAKE_IP_AG}:19990 \(domain=Some\(.*direct-fakeip-udp\.routeward\.test.*\), realIp=${TARGET_IP}\) via DIRECT"; then
@@ -1677,6 +1735,8 @@ else
     echo "UDP_AG_OUT=${UDP_AG_OUT}"
     cat /tmp/udp_direct_hits.log 2>/dev/null || true
     echo "LOGS_AG=${LOGS_AG}"
+    echo "DNS_AG_EXIT=${DNS_AG_EXIT} UDP_AG_EXIT=${UDP_AG_EXIT}"
+    grep "direct-fakeip-udp.routeward.test" /tmp/dns_hits.log || true
     exit 1
 fi
 
@@ -1741,8 +1801,10 @@ wait_for_ipc_socket
 "${BIN}" ctl start >/dev/null
 wait_for_nft_table
 
-UDP_AI_OUT=$(python3 /workspace/tests/linux/mock_servers.py --transparent-udp6-send "${TARGET_IPV6}" 19990 "transparent-v6-direct")
-UDP_AJ_OUT=$(python3 /workspace/tests/linux/mock_servers.py --transparent-udp6-send "${TARGET_IPV6}" 19999 "transparent-v6-proxy")
+UDP_AI_EXIT=0
+UDP_AI_OUT=$(python3 /workspace/tests/linux/mock_servers.py --transparent-udp6-send "${TARGET_IPV6}" 19990 "transparent-v6-direct") || UDP_AI_EXIT=$?
+UDP_AJ_EXIT=0
+UDP_AJ_OUT=$(python3 /workspace/tests/linux/mock_servers.py --transparent-udp6-send "${TARGET_IPV6}" 19999 "transparent-v6-proxy") || UDP_AJ_EXIT=$?
 wait_until 10 "${POLL_INTERVAL}" file_matches /tmp/udp_srv_aj.json '"udp_echo_received":1' || true
 wait_until 10 "${POLL_INTERVAL}" ctl_output_matches logs "${TARGET_IPV6}.*:19990.*via DIRECT" || true
 STATS_AJ=$(cat /tmp/udp_srv_aj.json 2>/dev/null || echo "{}")
@@ -1752,7 +1814,8 @@ kill -TERM "${DAEMON_AIAJ_PID}" "${UDP_SRV_AJ_PID}" 2>/dev/null || true
 wait "${DAEMON_AIAJ_PID}" 2>/dev/null || true
 wait "${UDP_SRV_AJ_PID}" 2>/dev/null || true
 
-if [[ "${UDP_AI_OUT}" == "TRANSPARENT_UDP6_OK FROM=[${TARGET_IPV6}]:19990 BODY=DIRECT_ECHO_OK:transparent-v6-direct" ]] \
+if [[ "${UDP_AI_EXIT}" -eq 0 ]] \
+    && [[ "${UDP_AI_OUT}" == "TRANSPARENT_UDP6_OK FROM=[${TARGET_IPV6}]:19990 BODY=DIRECT_ECHO_OK:transparent-v6-direct" ]] \
     && grep -q "UDP_DIRECT_V6" /tmp/udp_direct_hits.log \
     && grep -q "transparent-v6-direct" /tmp/udp_direct_hits.log \
     && echo "${LOGS_AIAJ}" | grep -Eq "${TARGET_IPV6}.*:19990.*via DIRECT"; then
@@ -1762,10 +1825,13 @@ else
     echo "UDP_AI_OUT=${UDP_AI_OUT}"
     cat /tmp/udp_direct_hits.log 2>/dev/null || true
     echo "LOGS_AIAJ=${LOGS_AIAJ}"
+    echo "UDP_AI_EXIT=${UDP_AI_EXIT} UDP_AJ_EXIT=${UDP_AJ_EXIT}"
+    echo "UDP_AJ_OUT=${UDP_AJ_OUT}"
     exit 1
 fi
 
-if [[ "${UDP_AJ_OUT}" == "TRANSPARENT_UDP6_OK FROM=[${TARGET_IPV6}]:19999 BODY=UDP6_ECHO_OK:transparent-v6-proxy" ]] \
+if [[ "${UDP_AJ_EXIT}" -eq 0 ]] \
+    && [[ "${UDP_AJ_OUT}" == "TRANSPARENT_UDP6_OK FROM=[${TARGET_IPV6}]:19999 BODY=UDP6_ECHO_OK:transparent-v6-proxy" ]] \
     && echo "${STATS_AJ}" | grep -q '"udp_associate_requests":1' \
     && echo "${STATS_AJ}" | grep -q '"udp_datagrams_relayed":1' \
     && echo "${STATS_AJ}" | grep -q '"udp_echo_received":1' \
@@ -1776,6 +1842,7 @@ else
     echo "UDP_AJ_OUT=${UDP_AJ_OUT}"
     echo "STATS_AJ=${STATS_AJ}"
     echo "LOGS_AIAJ=${LOGS_AIAJ}"
+    echo "UDP_AJ_EXIT=${UDP_AJ_EXIT}"
     exit 1
 fi
 
@@ -1813,13 +1880,15 @@ wait_for_ipc_socket
 wait_for_nft_table
 
 rm -f /tmp/dns_hits.log
-DNS_AK=$(python3 /workspace/tests/linux/mock_servers.py --dns-query 127.0.0.1 "exempt.routeward.test" 1)
+DNS_AK_EXIT=0
+DNS_AK=$(python3 /workspace/tests/linux/mock_servers.py --dns-query 127.0.0.1 "exempt.routeward.test" 1) || DNS_AK_EXIT=$?
 FAKE_IPS_AK=$("${BIN}" ctl fake-ips)
 NFT_SET_AK=$(nft list set ip routeward dns_server_uids 2>&1 || true)
 NFT_BLOCK_SET_AK=$(nft list set ip routeward dns_server_block_uids 2>&1 || true)
 LOGS_AK=$("${BIN}" ctl logs)
 
-if echo "${DNS_AK}" | grep -q "RCODE=0 ANCOUNT=1 IP=${TARGET_IP}" \
+if [[ "${DNS_AK_EXIT}" -eq 0 ]] \
+    && echo "${DNS_AK}" | grep -q "RCODE=0 ANCOUNT=1 IP=${TARGET_IP}" \
     && ! echo "${DNS_AK}" | grep -q "IP=198\.1[89]\." \
     && grep -q "^UDP .* exempt.routeward.test 1" /tmp/dns_hits.log \
     && ! echo "${FAKE_IPS_AK}" | grep -q "exempt.routeward.test" \
@@ -1835,6 +1904,7 @@ else
     echo "NFT_SET_AK=${NFT_SET_AK}"
     echo "NFT_BLOCK_SET_AK=${NFT_BLOCK_SET_AK}"
     echo "LOGS_AK=${LOGS_AK}"
+    echo "DNS_AK_EXIT=${DNS_AK_EXIT}"
     kill -TERM "${DAEMON_AK_PID}" "${DNSMASQ_AK_PID}" 2>/dev/null || true
     exit 1
 fi
@@ -1845,15 +1915,18 @@ fi
 wait_until 10 "${POLL_INTERVAL}" nft_set_has_no_elements dns_server_uids || true
 
 rm -f /tmp/dns_hits.log
-DNS_AK_CTRL=$(python3 /workspace/tests/linux/mock_servers.py --dns-query 127.0.0.1 "control.routeward.test" 1)
+DNS_AK_CTRL_EXIT=0
+DNS_AK_CTRL=$(python3 /workspace/tests/linux/mock_servers.py --dns-query 127.0.0.1 "control.routeward.test" 1) || DNS_AK_CTRL_EXIT=$?
 FAKE_IPS_AK_CTRL=$("${BIN}" ctl fake-ips)
 NFT_SET_AK_CTRL=$(nft list set ip routeward dns_server_uids 2>&1 || true)
+LOGS_AK_CTRL=$("${BIN}" ctl logs 2>&1 || true)
 
 kill -TERM "${DAEMON_AK_PID}" "${DNSMASQ_AK_PID}" 2>/dev/null || true
 wait "${DAEMON_AK_PID}" 2>/dev/null || true
 wait "${DNSMASQ_AK_PID}" 2>/dev/null || true
 
-if echo "${DNS_AK_CTRL}" | grep -Eq "RCODE=0 ANCOUNT=1 IP=198\.1[89]\.[0-9]+\.[0-9]+" \
+if [[ "${DNS_AK_CTRL_EXIT}" -eq 0 ]] \
+    && echo "${DNS_AK_CTRL}" | grep -Eq "RCODE=0 ANCOUNT=1 IP=198\.1[89]\.[0-9]+\.[0-9]+" \
     && echo "${FAKE_IPS_AK_CTRL}" | grep -q '"domain": "control.routeward.test"' \
     && ! echo "${NFT_SET_AK_CTRL}" | grep -q "elements"; then
     echo "[PASS] Scenario (ak): control with !dnsmasq after live reload got a Fake-IP (${DNS_AK_CTRL})"
@@ -1862,6 +1935,8 @@ else
     echo "DNS_AK_CTRL=${DNS_AK_CTRL}"
     echo "FAKE_IPS_AK_CTRL=${FAKE_IPS_AK_CTRL}"
     echo "NFT_SET_AK_CTRL=${NFT_SET_AK_CTRL}"
+    echo "DNS_AK_CTRL_EXIT=${DNS_AK_CTRL_EXIT}"
+    echo "${LOGS_AK_CTRL}" | tail -n 40
     exit 1
 fi
 else
